@@ -14,7 +14,7 @@ import { createRouterV2 } from './router/v2.ts';
 import { createRouterV3 } from './router/v3.ts';
 import { guarded } from './guard.ts';
 import { approvalPrompt, entryLogPath, open, parsePrompt, readHistory, readPrevious, startupWaits, SCREEN_TAIL_LINES } from './open.ts';
-import type { OpenOutcome, Provider, ProviderId, Router, SessionCard } from './types.ts';
+import type { OpenOutcome, Provider, ProviderId, Router, SessionBrief, SessionCard } from './types.ts';
 
 // 入口借 Electron 的 Node 跑本 CLI，靠 ELECTRON_RUN_AS_NODE=1；它只在进程启动时读一次。立刻删掉，
 // 否则会传给所有子进程：冷启动的 iTerm 及其中每个 shell 都会带上它，在里面启动的 Electron 程序全被当成 Node 运行。
@@ -50,8 +50,8 @@ function flag(args: string[], name: string): string | undefined {
   return v;
 }
 
-function brief(c: SessionCard) {
-  return { provider: c.provider, sessionId: c.sessionId, title: c.title, project: c.cwd.split('/').pop(), cwd: c.cwd, last: c.recentPrompts.at(-1)?.slice(0, 80) ?? null, reply: c.lastReply?.slice(0, 160) ?? null, updatedAt: c.updatedAt };
+function brief(c: SessionCard): SessionBrief {
+  return { provider: c.provider, sessionId: c.sessionId, title: c.title, project: c.cwd.split('/').pop() ?? '', cwd: c.cwd, last: c.recentPrompts.at(-1)?.slice(0, 80) ?? null, reply: c.lastReply?.slice(0, 160) ?? null, updatedAt: c.updatedAt };
 }
 
 async function main(): Promise<number> {
@@ -204,6 +204,8 @@ async function main(): Promise<number> {
     const enriched: Record<string, unknown> = { ...outcome };
     if (outcome.action === 'clarify') {
       enriched.options = outcome.options.map((o) => ({ ...o, card: card(o.provider, o.sessionId) ? brief(card(o.provider, o.sessionId)!) : null }));
+      // ranked 也补卡：手机端优先按 ranked 列候选，缺卡只能显示 provider:会话ID，认不出是哪个项目（2026-10-31）
+      enriched.ranked = outcome.ranked?.map((o) => (o.kind === 'session' ? { ...o, card: card(o.provider, o.sessionId) ? brief(card(o.provider, o.sessionId)!) : null } : o)) ?? [];
     } else if ('sessionId' in outcome) {
       const c = card(outcome.provider, outcome.sessionId);
       if (c) enriched.card = brief(c);
