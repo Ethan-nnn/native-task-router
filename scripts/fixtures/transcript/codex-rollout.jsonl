@@ -1,0 +1,16 @@
+{"timestamp":"2026-10-01T10:00:00.000Z","type":"session_meta","payload":{"id":"01a00000-0000-7000-8000-0000000000c1","timestamp":"2026-10-01T10:00:00.000Z","cwd":"/work/demo-cli","originator":"codex-tui","source":"cli"}}
+{"timestamp":"2026-10-01T10:00:00.000Z","type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"系统提示不应出现"}]}}
+{"timestamp":"2026-10-01T10:01:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /work/demo-cli\n\n<INSTRUCTIONS>…</INSTRUCTIONS>"}]}}
+{"timestamp":"2026-10-01T10:01:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n<cwd>/work/demo-cli</cwd>\n</environment_context>"}]}}
+{"timestamp":"2026-10-01T10:02:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"给命令行工具加 --dry-run 选项"}]}}
+{"timestamp":"2026-10-01T10:03:00.000Z","type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"推理摘要不应出现"}]}}
+{"timestamp":"2026-10-01T10:03:00.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"先读一下参数解析。"}],"phase":"commentary"}}
+{"timestamp":"2026-10-01T10:04:00.000Z","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"cmd\":\"cat src/args.ts\"}","call_id":"c1"}}
+{"timestamp":"2026-10-01T10:05:00.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"c1","output":"函数输出不应出现"}}
+{"timestamp":"2026-10-01T10:06:00.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"已加上 --dry-run，只打印将执行的操作。"}],"phase":"final_answer"}}
+{"timestamp":"2026-10-01T10:06:00.000Z","type":"event_msg","payload":{"type":"task_complete"}}
+{"timestamp":"2026-10-01T10:07:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<turn_aborted>…</turn_aborted>"}]}}
+{"timestamp":"2026-10-01T10:08:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"再补一个测试"}]}}
+{"timestamp":"2026-10-01T10:09:00.000Z","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{}","call_id":"c2"}}
+{"timestamp":"2026-10-01T10:10:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"写进 README"}]}}
+{"timestamp":"2026-10-01T10:11:00.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"README 已更新"}],"phase":"final_answer"}}

@@ -29,6 +29,24 @@ export interface SessionCard {
   turns: number;
 }
 
+/** 会话转录里的一条消息：人真正输入的话，或同一轮里助手全部文本的拼接。 */
+export interface TranscriptMessage {
+  role: 'user' | 'assistant';
+  /** 已脱敏，≤6000 字符（超出截断并加 …） */
+  text: string;
+  /** 该条第一个原生条目的 ISO 时间；拿不到为 null */
+  at: string | null;
+}
+
+/** 一个原生会话的完整对话（旧→新），只读自原生文件，不落盘副本。 */
+export interface Transcript {
+  provider: ProviderId;
+  sessionId: string;
+  cwd: string;
+  title: string | null;
+  messages: TranscriptMessage[];
+}
+
 export type LiveState = 'idle' | 'busy' | 'waiting' | 'unknown';
 
 /** 正在某个进程里运行的原生会话。 */
@@ -54,6 +72,8 @@ export interface Provider {
   newArgv(prompt: string): string[];
   /** 在会话 cwd 里从该会话分叉出新会话并提交 prompt：新会话带上原会话的上下文，原会话文件不被改动 */
   forkArgv(sessionId: string, prompt: string): string[];
+  /** 该会话的完整对话（手机端查看回复用）；找不到会话文件为 null */
+  transcript(sessionId: string): Promise<Transcript | null>;
 }
 
 export type SurfaceId = 'iterm' | 'terminal';

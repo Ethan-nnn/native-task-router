@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { LiveSession, LiveState, Provider, SessionCard } from '../types.ts';
+import type { LiveSession, LiveState, Provider, SessionCard, Transcript } from '../types.ts';
 import {
   CardBuilder,
   asOfMs,
@@ -20,6 +20,7 @@ import {
   psRows,
   readRelevantLines,
   scanFiles,
+  TranscriptBuilder,
   type Parsed,
   type ScanResult,
 } from './common.ts';
@@ -62,6 +63,48 @@ export function cardFromClaudeLines(lines: string[], opts: CardOptions = {}): Se
   return 'card' in r ? r.card : null;
 }
 
+type ClaudeItem = { kind: 'title'; custom: string | null; ai: string | null } | { kind: 'entry'; o: any };
+
+/**
+ * 按文件顺序给出本会话的标题行与主线 user/assistant 条目（侧链、其他 sessionId 的条目已排除）。
+ * 卡片与转录共用这一套条目筛选；sessionId 缺省时取第一个出现的。
+ */
+function* claudeItems(lines: string[], sessionId: string): Generator<ClaudeItem> {
+  for (const line of lines) {
+    const o = parseJson(line);
+    if (!o || typeof o !== 'object') continue;
+    if (o.type === 'custom-title' || o.type === 'ai-title') {
+      if (sessionId && o.sessionId && o.sessionId !== sessionId) continue;
+      yield {
+        kind: 'title',
+        custom: o.type === 'custom-title' && typeof o.customTitle === 'string' ? o.customTitle : null,
+        ai: o.type === 'ai-title' && typeof o.aiTitle === 'string' ? o.aiTitle : null,
+      };
+      continue;
+    }
+    if (o.type !== 'user' && o.type !== 'assistant') continue;
+    if (o.isSidechain) continue;
+    if (typeof o.sessionId === 'string') {
+      if (!sessionId) sessionId = o.sessionId;
+      else if (o.sessionId !== sessionId) continue;
+    }
+    yield { kind: 'entry', o };
+  }
+}
+
+/**
+ * 条目里给人看的文本：user 条目 → 人真正说的话（经 humanText 去壳，空的丢掉）；assistant 条目 → 各 text block 原文。
+ * 工具结果、元信息、压缩摘要返回 null（回合内部，不是人的输入）。卡片与转录共用这一个判定。
+ */
+function claudeSaid(o: any): { role: 'user' | 'assistant'; parts: string[] } | null {
+  const blocks = textBlocks(o.message?.content);
+  if (!blocks) return null;
+  if (o.type === 'assistant') return { role: 'assistant', parts: blocks };
+  if (o.isMeta || o.isCompactSummary) return null;
+  const parts = blocks.map(humanText).filter(Boolean);
+  return parts.length > 0 ? { role: 'user', parts } : null;
+}
+
 export function parseClaudeLines(lines: string[], opts: CardOptions = {}): Parsed {
   const limit = asOfMs(opts.asOf);
   const b = new CardBuilder();
@@ -73,21 +116,15 @@ export function parseClaudeLines(lines: string[], opts: CardOptions = {}): Parse
   let cut = false;
   let customTitle: string | null = null;
   let aiTitle: string | null = null;
-  for (const line of lines) {
-    const o = parseJson(line);
-    if (!o || typeof o !== 'object') continue;
-    if (o.type === 'custom-title' || o.type === 'ai-title') {
-      if (cut || (sessionId && o.sessionId && o.sessionId !== sessionId)) continue;
-      if (o.type === 'custom-title' && typeof o.customTitle === 'string') customTitle = o.customTitle;
-      if (o.type === 'ai-title' && typeof o.aiTitle === 'string') aiTitle = o.aiTitle;
+  for (const item of claudeItems(lines, sessionId)) {
+    if (item.kind === 'title') {
+      if (cut) continue;
+      customTitle = item.custom ?? customTitle;
+      aiTitle = item.ai ?? aiTitle;
       continue;
     }
-    if (o.type !== 'user' && o.type !== 'assistant') continue;
-    if (o.isSidechain) continue;
-    if (typeof o.sessionId === 'string') {
-      if (!sessionId) sessionId = o.sessionId;
-      else if (o.sessionId !== sessionId) continue;
-    }
+    const o = item.o;
+    if (!sessionId && typeof o.sessionId === 'string') sessionId = o.sessionId;
     if (typeof o.timestamp === 'string' && Date.parse(o.timestamp) > limit) {
       cut = true;
       continue;
@@ -100,14 +137,11 @@ export function parseClaudeLines(lines: string[], opts: CardOptions = {}): Parse
     if (o.sessionKind === 'bg') background = true;
     if (!cwd && typeof o.cwd === 'string') cwd = o.cwd;
     b.touch(o.timestamp);
-    const blocks = textBlocks(o.message?.content);
-    if (!blocks) continue; // 工具结果：回合内部，不是人的输入
-    if (o.type === 'user') {
-      if (o.isMeta || o.isCompactSummary) continue;
-      const text = blocks.map(humanText).filter(Boolean).join('\n');
-      if (text) b.user(text);
-    } else {
-      const text = blocks.join('\n').trim();
+    const said = claudeSaid(o);
+    if (!said) continue;
+    if (said.role === 'user') b.user(said.parts.join('\n'));
+    else {
+      const text = said.parts.join('\n').trim();
       if (text) b.reply(text);
     }
   }
@@ -117,6 +151,29 @@ export function parseClaudeLines(lines: string[], opts: CardOptions = {}): Parse
   b.title = customTitle ?? aiTitle;
   const card = b.build('claude', sessionId, cwd);
   return card ? { card } : { excluded: 'no-human-input' };
+}
+
+/** 从 Claude transcript 的行构建完整对话（与卡片同一套条目筛选与人话判定）。 */
+export function transcriptFromClaudeLines(lines: string[], sessionId: string): Transcript {
+  const t = new TranscriptBuilder();
+  let cwd = '';
+  let customTitle: string | null = null;
+  let aiTitle: string | null = null;
+  for (const item of claudeItems(lines, sessionId)) {
+    if (item.kind === 'title') {
+      customTitle = item.custom ?? customTitle;
+      aiTitle = item.ai ?? aiTitle;
+      continue;
+    }
+    const o = item.o;
+    if (!cwd && typeof o.cwd === 'string') cwd = o.cwd;
+    const said = claudeSaid(o);
+    if (!said) continue;
+    const at = typeof o.timestamp === 'string' ? o.timestamp : null;
+    if (said.role === 'user') t.user(said.parts.join('\n'), at);
+    else t.reply(said.parts, at);
+  }
+  return { provider: 'claude', sessionId, cwd, title: customTitle ?? aiTitle, messages: t.build() };
 }
 
 async function parseFile(file: string): Promise<Parsed> {
@@ -135,6 +192,34 @@ async function sessionFiles(): Promise<string[]> {
   }
   const nested = await Promise.all(dirs.filter((d) => d.isDirectory()).map((d) => listJsonl(path.join(root, d.name), false)));
   return nested.flat();
+}
+
+/** 会话 id 只能是文件名安全的字符，防止拼出 projects/ 之外的路径。 */
+const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** projects/<任一项目目录>/<sessionId>.jsonl（只一层，不进 subagents/）；多个项目目录都有时取最近修改的。 */
+async function transcript(sessionId: string): Promise<Transcript | null> {
+  if (!SAFE_ID.test(sessionId)) return null;
+  const root = path.join(claudeHome(), 'projects');
+  let dirs: fs.Dirent[];
+  try {
+    dirs = await fs.promises.readdir(root, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  let file: string | null = null;
+  let best = -1;
+  for (const d of dirs) {
+    if (!d.isDirectory()) continue;
+    const f = path.join(root, d.name, `${sessionId}.jsonl`);
+    const st = await fs.promises.stat(f).catch(() => null);
+    if (st?.isFile() && st.mtimeMs > best) {
+      best = st.mtimeMs;
+      file = f;
+    }
+  }
+  if (!file) return null;
+  return transcriptFromClaudeLines(await readRelevantLines(file, claudeLineWanted), sessionId);
 }
 
 export async function scanClaude(): Promise<ScanResult> {
@@ -185,4 +270,5 @@ export const claude: Provider = {
   // --fork-session：恢复时换新的会话 id，原 <id>.jsonl 不变（2026-10-20 实测，见 open.ts 分叉送达）
   forkArgv: (sessionId, prompt) => ['claude', '-r', sessionId, '--fork-session', prompt],
   newArgv: (prompt) => ['claude', prompt],
+  transcript,
 };

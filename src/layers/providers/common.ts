@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import type { LiveState, ProviderId, SessionCard } from '../types.ts';
+import type { LiveState, ProviderId, SessionCard, TranscriptMessage } from '../types.ts';
 import { stripRoutingNote } from '../routing-note.ts';
 
 export const FIELD_LIMIT = 800;
@@ -134,6 +134,44 @@ export class CardBuilder {
       updatedAt: this.updatedAt ?? started,
       turns: this.turns,
     };
+  }
+}
+
+export const TRANSCRIPT_TEXT_LIMIT = 6000;
+
+/** 转录单条上限：按码点取前 6000 个并加 …，不劈开代理对。 */
+function clipTranscript(text: string): string {
+  const chars = Array.from(text);
+  return chars.length <= TRANSCRIPT_TEXT_LIMIT ? text : `${chars.slice(0, TRANSCRIPT_TEXT_LIMIT).join('')}…`;
+}
+
+/**
+ * 逐条累加出转录：一条人话是一条 user；同一轮（这条人话之后、下一条人话之前）助手的所有文本块
+ * 用空行拼成一条 assistant。纯工具调用的回合不产生消息。哪些条目算人话由各 provider 判定后喂入。
+ */
+export class TranscriptBuilder {
+  private messages: TranscriptMessage[] = [];
+  private pending: { at: string | null; parts: string[] } | null = null;
+
+  /** text 须已经过 humanText()（其中已脱敏，不重复脱敏：redact 不幂等） */
+  user(text: string, at: string | null): void {
+    this.flush();
+    this.messages.push({ role: 'user', text: clipTranscript(text), at });
+  }
+  reply(blocks: string[], at: string | null): void {
+    const parts = blocks.map((b) => b.trim()).filter(Boolean);
+    if (parts.length === 0) return;
+    this.pending ??= { at, parts: [] };
+    this.pending.parts.push(...parts);
+  }
+  build(): TranscriptMessage[] {
+    this.flush();
+    return this.messages;
+  }
+  private flush(): void {
+    if (!this.pending) return;
+    this.messages.push({ role: 'assistant', text: clipTranscript(redact(this.pending.parts.join('\n\n'))), at: this.pending.at });
+    this.pending = null;
   }
 }
 

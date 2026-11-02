@@ -14,7 +14,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { LiveSession, LiveState, Provider, SessionCard } from '../types.ts';
+import type { LiveSession, LiveState, Provider, SessionCard, Transcript } from '../types.ts';
 import {
   CardBuilder,
   asOfMs,
@@ -26,6 +26,7 @@ import {
   readRelevantLines,
   run,
   scanFiles,
+  TranscriptBuilder,
   type Parsed,
   type ScanResult,
 } from './common.ts';
@@ -58,6 +59,25 @@ export function cardFromCodexLines(lines: string[], opts: CodexCardOptions = {})
   return 'card' in r ? r.card : null;
 }
 
+/**
+ * response_item/message 的 payload 里给人看的文本：user → 人真正说的话（input_text 经 humanText 去壳，空的丢掉）；
+ * assistant → 各 output_text 原文。reasoning / function_call 等不是 message，进不来。卡片与转录共用这一个判定。
+ */
+function codexSaid(p: any): { role: 'user' | 'assistant'; parts: string[] } | null {
+  const blocks: any[] = Array.isArray(p.content) ? p.content : [];
+  if (p.role === 'user') {
+    const parts = blocks
+      .filter((c) => c?.type === 'input_text' && typeof c.text === 'string')
+      .map((c) => humanText(c.text))
+      .filter(Boolean);
+    return parts.length > 0 ? { role: 'user', parts } : null;
+  }
+  if (p.role === 'assistant') {
+    return { role: 'assistant', parts: blocks.filter((c) => c?.type === 'output_text' && typeof c.text === 'string').map((c) => c.text) };
+  }
+  return null;
+}
+
 export function parseCodexLines(lines: string[], opts: CodexCardOptions = {}): Parsed {
   const limit = asOfMs(opts.asOf);
   const b = new CardBuilder();
@@ -81,21 +101,12 @@ export function parseCodexLines(lines: string[], opts: CodexCardOptions = {}): P
     }
     if (o.type !== 'response_item' || p?.type !== 'message') continue;
     if (typeof o.timestamp === 'string' && Date.parse(o.timestamp) > limit) continue;
-    const blocks: any[] = Array.isArray(p.content) ? p.content : [];
     b.touch(o.timestamp);
-    if (p.role === 'user') {
-      const text = blocks
-        .filter((c) => c?.type === 'input_text' && typeof c.text === 'string')
-        .map((c) => humanText(c.text))
-        .filter(Boolean)
-        .join('\n');
-      if (text) b.user(text);
-    } else if (p.role === 'assistant') {
-      const text = blocks
-        .filter((c) => c?.type === 'output_text' && typeof c.text === 'string')
-        .map((c) => c.text)
-        .join('\n')
-        .trim();
+    const said = codexSaid(p);
+    if (!said) continue;
+    if (said.role === 'user') b.user(said.parts.join('\n'));
+    else {
+      const text = said.parts.join('\n').trim();
       if (!text) continue;
       anyReply = text;
       if (p.phase === 'final_answer') finalReply = text;
@@ -110,6 +121,38 @@ export function parseCodexLines(lines: string[], opts: CodexCardOptions = {}): P
   if (reply) b.reply(reply);
   const card = b.build('codex', id, cwd, startedAt || undefined);
   return card ? { card } : { excluded: 'no-human-input' };
+}
+
+/** 从 Codex rollout 的行构建完整对话（与卡片同一套人话判定）；标题在 rollout 之外，由调用方传入。 */
+export function transcriptFromCodexLines(lines: string[], sessionId: string, title: string | null = null): Transcript {
+  const t = new TranscriptBuilder();
+  let cwd = '';
+  for (const line of lines) {
+    const o = parseJson(line);
+    if (!o || typeof o !== 'object') continue;
+    const p = o.payload;
+    if (o.type === 'session_meta' && p) {
+      if (!cwd && typeof p.cwd === 'string') cwd = p.cwd;
+      continue;
+    }
+    if (o.type !== 'response_item' || p?.type !== 'message') continue;
+    const said = codexSaid(p);
+    if (!said) continue;
+    const at = typeof o.timestamp === 'string' ? o.timestamp : null;
+    if (said.role === 'user') t.user(said.parts.join('\n'), at);
+    else t.reply(said.parts, at);
+  }
+  return { provider: 'codex', sessionId, cwd, title, messages: t.build() };
+}
+
+/** sessions/ 下文件名以该 threadId 结尾的 rollout（.jsonl 优先于 .jsonl.zst）。 */
+async function transcript(threadId: string): Promise<Transcript | null> {
+  if (!UUID.test(threadId)) return null;
+  const files = await listJsonl(path.join(codexHome(), 'sessions'), true, true);
+  const file = preferPlainRollouts(files.filter((f) => path.basename(f).replace(/\.zst$/, '').match(ROLLOUT_ID)?.[1] === threadId))[0];
+  if (!file) return null;
+  const title = (await threadTitles()).get(threadId) ?? null;
+  return transcriptFromCodexLines(await readRelevantLines(file, codexLineWanted), threadId, title);
 }
 
 async function parseFile(file: string): Promise<Parsed> {
@@ -277,4 +320,5 @@ export const codex: Provider = {
   // `codex fork <id> <prompt>`：新 thread id、新 rollout 文件，原 rollout 不变（2026-10-20 实测）
   forkArgv: (sessionId, prompt) => ['codex', '-c', 'check_for_update_on_startup=false', 'fork', sessionId, prompt],
   newArgv: (prompt) => ['codex', prompt],
+  transcript,
 };

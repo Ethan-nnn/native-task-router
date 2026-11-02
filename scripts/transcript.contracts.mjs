@@ -1,0 +1,154 @@
+// `ntr transcript` 离线契约：合成夹具（scripts/fixtures/transcript/），临时 HOME 隔离，0 原生 CLI、不读真实历史。
+// 契约要点：stdout 最后一行单行 JSON；user 只取人真正的输入；同一轮助手文本用空行拼成一条；
+// 跳过 thinking / tool_use / tool_result / reasoning / function_call；脱敏；单条 ≤6000（超出加 …）；
+// --limit 取最后 N 条并给出 total/truncated；找不到 → {"error":"not-found"} 退出 1；只读、不落盘。
+// 用法：node scripts/transcript.contracts.mjs
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import zlib from 'node:zlib';
+
+const repo = path.resolve(import.meta.dirname, '..');
+const fixtures = path.join(import.meta.dirname, 'fixtures', 'transcript');
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ntr-transcript-'));
+const env = {
+  ...process.env,
+  HOME: path.join(root, 'home'),
+  NTR_HOME: path.join(root, 'ntr'),
+  CLAUDE_CONFIG_DIR: path.join(root, 'claude'),
+  CODEX_HOME: path.join(root, 'codex'),
+};
+fs.mkdirSync(env.HOME, { recursive: true });
+
+let pass = 0;
+let fail = 0;
+const check = (name, got, want) => {
+  if (JSON.stringify(got) === JSON.stringify(want)) {
+    pass += 1;
+    console.log(`PASS ${name}`);
+  } else {
+    fail += 1;
+    console.log(`FAIL ${name} :: got=${JSON.stringify(got)} want=${JSON.stringify(want)}`);
+  }
+};
+
+/** 跑真实 CLI，返回退出码与 stdout 最后一行解析出的 JSON（宿主 runCli 只解析最后一行）。 */
+const ntr = (...args) => {
+  const r = spawnSync(process.execPath, [path.join(repo, 'src/layers/cli.ts'), 'transcript', ...args], { env, encoding: 'utf8' });
+  const last = r.stdout.trim().split('\n').at(-1) ?? '';
+  let json = null;
+  try {
+    json = JSON.parse(last);
+  } catch {
+    /* 非 JSON 输出 */
+  }
+  return { code: r.status, stdout: r.stdout, json };
+};
+const t = (m) => `2026-10-01T10:${String(m).padStart(2, '0')}:00.000Z`;
+
+// ---------- 布置：claude 主会话、侧链目录里的同名文件、codex 普通与 .zst ----------
+const SID = 'cccccccc-0000-4000-8000-000000000001';
+const projA = path.join(env.CLAUDE_CONFIG_DIR, 'projects', '-work-demo-api');
+fs.mkdirSync(path.join(projA, SID, 'subagents'), { recursive: true });
+const claudeFile = path.join(projA, `${SID}.jsonl`);
+fs.copyFileSync(path.join(fixtures, 'claude-session.jsonl'), claudeFile);
+const SUB = 'cccccccc-0000-4000-8000-0000000000aa';
+fs.writeFileSync(path.join(projA, SID, 'subagents', `${SUB}.jsonl`), fs.readFileSync(claudeFile));
+
+const TID = '01a00000-0000-7000-8000-0000000000c1';
+const ZID = '01a00000-0000-7000-8000-0000000000c2';
+const day = path.join(env.CODEX_HOME, 'sessions', '2026', '10', '01');
+fs.mkdirSync(day, { recursive: true });
+const codexText = fs.readFileSync(path.join(fixtures, 'codex-rollout.jsonl'), 'utf8');
+const codexFile = path.join(day, `rollout-2026-10-01T10-00-00-${TID}.jsonl`);
+fs.writeFileSync(codexFile, codexText);
+const zfile = path.join(day, `rollout-2026-10-01T11-00-00-${ZID}.jsonl.zst`);
+fs.writeFileSync(zfile, zlib.zstdCompressSync(Buffer.from(codexText.replaceAll(TID, ZID))));
+fs.writeFileSync(path.join(env.CODEX_HOME, 'session_index.jsonl'), JSON.stringify({ id: TID, thread_name: 'dry-run 选项' }) + '\n');
+
+const snapshot = () =>
+  [claudeFile, codexFile, zfile].map((f) => {
+    const st = fs.statSync(f);
+    return [st.size, st.mtimeMs, fs.readFileSync(f).toString('base64').length];
+  });
+const before = snapshot();
+
+// ---------- claude ----------
+const c = ntr(`claude:${SID}`, '--json');
+check('claude：退出码 0，stdout 只有一行 JSON', [c.code, c.stdout.trim().split('\n').length], [0, 1]);
+check('claude：字段齐全且没有约定外字段', Object.keys(c.json ?? {}).sort(), ['cwd', 'messages', 'provider', 'sessionId', 'title', 'total', 'truncated']);
+check('claude：provider / sessionId / cwd / 标题（custom 优先于 ai）', [c.json?.provider, c.json?.sessionId, c.json?.cwd, c.json?.title], ['claude', SID, '/work/demo-api', '导出分页改造']);
+check('claude：多轮对话旧→新；注入、元信息、斜杠内置命令、工具结果、thinking、侧链、其他会话全部排除；纯工具回合不产生助手消息', c.json?.messages.map((m) => [m.role, m.text]), [
+  ['user', '给订单导出接口加分页，每页 50 条'],
+  ['assistant', '先看一下现有的导出实现。\n\n已改成按游标分页，测试通过。'],
+  ['user', '顺便检查日志里有没有泄露 [credential omitted]'],
+  ['assistant', '配置里写着 TOKEN=[credential omitted]; 请求头是 Authorization: Bearer [credential omitted]，两处都已删掉。'],
+  ['user', '跑一下全部测试'],
+  ['user', '最后总结一下改动'],
+  ['assistant', '改动一：分页参数\n\n改动二：游标编码'],
+]);
+check('claude：at 取该条第一个条目的时间（助手取本轮第一个有文本的条目）', c.json?.messages.map((m) => m.at), [t(0), t(2), t(10), t(11), t(14), t(18), t(19)]);
+check('claude：未截断时 total = messages.length，truncated=false', [c.json?.total, c.json?.truncated], [7, false]);
+
+const lim = ntr(`claude:${SID}`, '--json', '--limit', '3');
+check('--limit 3：取最后 3 条，total 是截断前总数，truncated=true', [lim.code, lim.json?.messages.map((m) => m.text.slice(0, 6)), lim.json?.total, lim.json?.truncated], [0, ['跑一下全部测', '最后总结一下', '改动一：分页'], 7, true]);
+check('--limit 7（恰好等于总数）→ truncated=false', [ntr(`claude:${SID}`, '--json', '--limit', '7').json?.truncated], [false]);
+for (const bad of ['0', '401', 'abc', '2.5']) {
+  const r = ntr(`claude:${SID}`, '--json', '--limit', bad);
+  check(`--limit ${bad} 越界 → {"error":"bad-limit"} 退出 1`, [r.code, r.json], [1, { error: 'bad-limit' }]);
+}
+check('不带 --json：可读文本，退出 0', [ntr(`claude:${SID}`).code, ntr(`claude:${SID}`).stdout.includes('改动二：游标编码')], [0, true]);
+
+// ---------- not-found 与非法目标 ----------
+for (const [label, target] of [
+  ['不存在的 claude 会话', 'claude:cccccccc-0000-4000-8000-00000000ffff'],
+  ['subagents/ 里的侧链文件不算会话（只找一层）', `claude:${SUB}`],
+  ['路径穿越形态的 id', 'claude:../../etc/passwd'],
+  ['不存在的 codex 线程', 'codex:01a00000-0000-7000-8000-00000000ffff'],
+]) {
+  const r = ntr(target, '--json');
+  check(`not-found：${label} → stdout {"error":"not-found"}，退出 1`, [r.code, r.json], [1, { error: 'not-found' }]);
+}
+for (const target of ['gemini:x', 'claude', 'claude:']) check(`非法目标 ${target} → bad-target`, [ntr(target, '--json').json], [{ error: 'bad-target' }]);
+
+// ---------- codex ----------
+const x = ntr(`codex:${TID}`, '--json');
+check('codex：cwd / 标题取自 session_index', [x.code, x.json?.cwd, x.json?.title], [0, '/work/demo-cli', 'dry-run 选项']);
+const codexWant = [
+  ['user', '给命令行工具加 --dry-run 选项'],
+  ['assistant', '先读一下参数解析。\n\n已加上 --dry-run，只打印将执行的操作。'],
+  ['user', '再补一个测试'],
+  ['user', '写进 README'],
+  ['assistant', 'README 已更新'],
+];
+check('codex：开场注入、developer、reasoning、function_call(_output)、turn_aborted 排除；同一轮 commentary 与 final_answer 拼接', x.json?.messages.map((m) => [m.role, m.text]), codexWant);
+check('codex：at 与 total', [x.json?.messages.map((m) => m.at), x.json?.total, x.json?.truncated], [[t(2), t(3), t(8), t(10), t(11)], 5, false]);
+const z = ntr(`codex:${ZID}`, '--json');
+check('codex：只有 .jsonl.zst 也能读出同样的对话；没有索引标题 → null', [z.code, z.json?.messages.map((m) => [m.role, m.text]), z.json?.title], [0, codexWant, null]);
+
+// ---------- 6000 截断（按码点，超出加 …） ----------
+const LID = 'cccccccc-0000-4000-8000-000000000002';
+const row = (type, ts, content) =>
+  JSON.stringify(type === 'user'
+    ? { type, sessionId: LID, cwd: '/work/demo-api', entrypoint: 'cli', timestamp: ts, message: { role: 'user', content } }
+    : { message: { role: 'assistant', content }, type, sessionId: LID, cwd: '/work/demo-api', entrypoint: 'cli', timestamp: ts });
+fs.writeFileSync(path.join(projA, `${LID}.jsonl`), [
+  row('user', t(0), 'あ'.repeat(6100)),
+  row('assistant', t(1), [{ type: 'text', text: 'x'.repeat(4000) }]),
+  row('assistant', t(2), [{ type: 'text', text: 'y'.repeat(4000) }]),
+  row('user', t(3), '😀'.repeat(5999) + '尾'),
+].join('\n') + '\n');
+const long = ntr(`claude:${LID}`, '--json').json?.messages ?? [];
+check('6000 截断：user 超长 → 前 6000 字符 + …', [[...long[0].text].length, long[0].text.endsWith('あ…')], [6001, true]);
+check('6000 截断：同一轮两段助手文本先拼接再截断', [[...long[1].text].length, long[1].text.startsWith('x'.repeat(4000) + '\n\ny'), long[1].text.endsWith('y…')], [6001, true, true]);
+check('6000 截断：恰好 6000 个码点（含 emoji）不截断、不劈开代理对', [[...long[2].text].length, long[2].text.endsWith('😀尾')], [6000, true]);
+
+// ---------- 只读、不落盘 ----------
+check('只读：会话文件内容与 mtime 不变', snapshot(), before);
+check('不落盘：NTR_HOME 未被创建（不写缓存、不写解压副本）', fs.existsSync(env.NTR_HOME), false);
+check('不落盘：.zst 旁边没有解压出的 .jsonl', fs.readdirSync(day).sort(), [path.basename(codexFile), path.basename(zfile)].sort());
+
+fs.rmSync(root, { recursive: true, force: true });
+console.log(`\n${pass} PASS / ${fail} FAIL`);
+process.exit(fail === 0 ? 0 : 1);
