@@ -21,6 +21,8 @@ import {
   readRelevantLines,
   scanFiles,
   TranscriptBuilder,
+  transcriptUserText,
+  type UserBlock,
   type Parsed,
   type ScanResult,
 } from './common.ts';
@@ -153,7 +155,21 @@ export function parseClaudeLines(lines: string[], opts: CardOptions = {}): Parse
   return card ? { card } : { excluded: 'no-human-input' };
 }
 
-/** 从 Claude transcript 的行构建完整对话（与卡片同一套条目筛选与人话判定）。 */
+/**
+ * 转录用的用户消息判定（比卡片宽，卡片仍用 claudeSaid）：非 isMeta、内容是字符串或含 text/image 块的列表都算，
+ * 不看 origin / promptSource（跨 session 转来的消息也显示）；只有 tool_result 的条目返回空串。
+ */
+function claudeTranscriptUser(o: any): string {
+  if (o.isMeta) return '';
+  const content = o.message?.content;
+  if (typeof content === 'string') return transcriptUserText([{ text: content }]);
+  if (!Array.isArray(content)) return '';
+  return transcriptUserText(
+    content.flatMap((b): UserBlock[] => (b?.type === 'text' && typeof b.text === 'string' ? [{ text: b.text as string }] : b?.type === 'image' ? [{ image: true }] : [])),
+  );
+}
+
+/** 从 Claude transcript 的行构建完整对话（与卡片同一套条目筛选；用户消息判定见 claudeTranscriptUser）。 */
 export function transcriptFromClaudeLines(lines: string[], sessionId: string): Transcript {
   const t = new TranscriptBuilder();
   let cwd = '';
@@ -167,11 +183,9 @@ export function transcriptFromClaudeLines(lines: string[], sessionId: string): T
     }
     const o = item.o;
     if (!cwd && typeof o.cwd === 'string') cwd = o.cwd;
-    const said = claudeSaid(o);
-    if (!said) continue;
     const at = typeof o.timestamp === 'string' ? o.timestamp : null;
-    if (said.role === 'user') t.user(said.parts.join('\n'), at);
-    else t.reply(said.parts, at);
+    if (o.type === 'user') t.user(claudeTranscriptUser(o), at);
+    else t.reply(textBlocks(o.message?.content) ?? [], at);
   }
   return { provider: 'claude', sessionId, cwd, title: customTitle ?? aiTitle, messages: t.build() };
 }

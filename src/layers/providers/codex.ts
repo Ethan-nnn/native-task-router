@@ -27,6 +27,8 @@ import {
   run,
   scanFiles,
   TranscriptBuilder,
+  transcriptUserText,
+  type UserBlock,
   type Parsed,
   type ScanResult,
 } from './common.ts';
@@ -123,7 +125,7 @@ export function parseCodexLines(lines: string[], opts: CodexCardOptions = {}): P
   return card ? { card } : { excluded: 'no-human-input' };
 }
 
-/** 从 Codex rollout 的行构建完整对话（与卡片同一套人话判定）；标题在 rollout 之外，由调用方传入。 */
+/** 从 Codex rollout 的行构建完整对话；用户消息另含图片占位（transcriptUserText），卡片判定不变。标题在 rollout 之外，由调用方传入。 */
 export function transcriptFromCodexLines(lines: string[], sessionId: string, title: string | null = null): Transcript {
   const t = new TranscriptBuilder();
   let cwd = '';
@@ -136,11 +138,14 @@ export function transcriptFromCodexLines(lines: string[], sessionId: string, tit
       continue;
     }
     if (o.type !== 'response_item' || p?.type !== 'message') continue;
-    const said = codexSaid(p);
-    if (!said) continue;
     const at = typeof o.timestamp === 'string' ? o.timestamp : null;
-    if (said.role === 'user') t.user(said.parts.join('\n'), at);
-    else t.reply(said.parts, at);
+    const blocks: any[] = Array.isArray(p.content) ? p.content : [];
+    if (p.role === 'user') {
+      t.user(
+        transcriptUserText(blocks.flatMap((c): UserBlock[] => (c?.type === 'input_text' && typeof c.text === 'string' ? [{ text: c.text as string }] : c?.type === 'input_image' ? [{ image: true }] : []))),
+        at,
+      );
+    } else if (p.role === 'assistant') t.reply(codexSaid(p)?.parts ?? [], at);
   }
   return { provider: 'codex', sessionId, cwd, title, messages: t.build() };
 }
