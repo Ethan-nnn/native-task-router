@@ -126,8 +126,8 @@ export interface PromptInfo {
   options: Array<{ label: string }>;
 }
 
-/** open() 实际做了什么；每一种结果都能从原生侧复核。 */
-export type OpenOutcome =
+/** open() 实际做了什么；每一种结果都能从原生侧复核。agent：送达实际用的 agent id（见 agents.ts），没送达时没有。 */
+export type OpenOutcome = { agent?: string } & (
   | {
       action: 'wrote';
       viewId: string;
@@ -175,8 +175,9 @@ export type OpenOutcome =
       /** 为什么没有自动送达（给人看） */
       reason?: string;
       /** Router 认为最可能是"新建"时的建议去处；入口据此把"新建"作为预选项（回车即新建） */
-      suggestNew?: { provider: ProviderId; cwd: string | null } | null;
-      /** Router 按相关度排好的全部候选（含各项目内的"新建"及其目录）；入口按此顺序列出，缺省时退回 options + suggestNew */
-      ranked?: Array<{ kind: 'session'; provider: ProviderId; sessionId: string } | { kind: 'new'; provider: ProviderId; cwd: string | null }>;
+      suggestNew?: { provider: ProviderId; cwd: string | null; agent?: string } | null;
+      /** Router 按相关度排好的全部候选（含各项目内的"新建"及其目录）；入口按此顺序列出，缺省时退回 options + suggestNew。新建项带上会用的 agent */
+      ranked?: Array<{ kind: 'session'; provider: ProviderId; sessionId: string } | { kind: 'new'; provider: ProviderId; cwd: string | null; agent?: string }>;
     }
-  | { action: 'failed'; why: string };
+  | { action: 'failed'; why: string }
+);

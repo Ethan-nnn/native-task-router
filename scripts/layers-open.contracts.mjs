@@ -265,7 +265,7 @@ await refusal('一个 tty 对应两个视图', { ...base, views: [view('V1', '/d
   check('Router 首选是会话时 suggestNew 为 null（入口预选第 1 个会话）', rt.action === 'clarify' && rt.suggestNew === null);
   const proj2 = path.join(root, 'proj-x');
   const ru = await open(TEXT, { ...w.opts, router: route({ kind: 'clarify', options: opts, reason: 'x', ranked: [{ kind: 'session', ...opts[0] }, { kind: 'new', provider: 'codex', cwd: proj2, probability: null }, { kind: 'session', ...opts[1] }] }) });
-  check('clarify 按 Router 顺序透传全部候选：排第二的项目内新建保留目录', ru.action === 'clarify' && JSON.stringify(ru.ranked) === JSON.stringify([{ kind: 'session', provider: 'claude', sessionId: 'A' }, { kind: 'new', provider: 'codex', cwd: proj2 }, { kind: 'session', provider: 'codex', sessionId: 'B' }]) && ru.suggestNew === null, JSON.stringify(ru.ranked));
+  check('clarify 按 Router 顺序透传全部候选：排第二的项目内新建保留目录', ru.action === 'clarify' && JSON.stringify(ru.ranked) === JSON.stringify([{ kind: 'session', provider: 'claude', sessionId: 'A' }, { kind: 'new', provider: 'codex', cwd: proj2, agent: 'codex' }, { kind: 'session', provider: 'codex', sessionId: 'B' }]) && ru.suggestNew === null, JSON.stringify(ru.ranked));
   check('Router 没给 ranked 时 clarify 不带 ranked（入口退回 options + suggestNew）', r.ranked === undefined);
   const w2 = world({ cards: [card('claude', 'A', root)], liveSeq: [[live('claude', 'A', '/dev/ttys1')]], views: [view('V1', '/dev/ttys1')] });
   const r2 = await open(TEXT, { ...w2.opts, router: { route: async () => { throw new Error('不应路由'); } }, pick: { provider: 'claude', sessionId: 'A' } });
@@ -537,6 +537,89 @@ await refusal('一个 tty 对应两个视图', { ...base, views: [view('V1', '/d
     check(`${kind}: closed views never become ghost tasks`, (await startupWaits(w.opts.surface, w.opts.logPath, [])).length === 0);
     w.opts.surface.screenTail = async () => CODEX_IDLE;
     check(`${kind}: resolved chooser disappears on refresh`, (await startupWaits(w.opts.surface, w.opts.logPath, views)).length === 0);
+  }
+}
+
+// ---- 可配置 agent（agents.ts）：显式指定、默认 agent、续接沿用记录的 agent ----
+{
+  const LANE = { id: 'lane-a', label: 'Lane A', argv: ['mytool', 'lane-a'], basedOn: 'claude' };
+  const CX = { id: 'cx', label: 'CX', argv: ['mywrap', 'cx'], basedOn: 'codex' };
+  const SCRIBE = { id: 'scribe', label: 'Scribe', argv: ['scribe-cli'], basedOn: 'none' };
+  const agentHome = (settings) => {
+    const h = fs.mkdtempSync(path.join(root, 'agents-'));
+    fs.writeFileSync(path.join(h, 'settings.json'), JSON.stringify(settings));
+    return h;
+  };
+  const sameArgv = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const recorded = (h) => { try { return JSON.parse(fs.readFileSync(path.join(h, 'session-agents.json'), 'utf8')); } catch { return {}; } };
+  const proj = fs.mkdtempSync(path.join(root, 'proj-'));
+  const newRoute = (provider, confidence = null) => route({ kind: 'new', provider, cwd: proj, confidence, reason: 'x' });
+
+  // 显式 --agent：覆盖路由选的基座（路由说 codex，agent 基于 claude → claude 的 Provider 认会话），记下新会话归属
+  {
+    const h = agentHome({ agents: [LANE, CX, SCRIBE] });
+    const w = world({ newTty: '/dev/ttys7', liveSeq: [[], [live('claude', 'N1', '/dev/ttys7')]] });
+    const r = await open('加一个导出按钮', { ...w.opts, home: h, settleMs: 50, agent: 'lane-a', router: newRoute('codex') });
+    check('--agent 新建：argv = agent 命令 + 正文', sameArgv(w.calls.openView[0].argv, ['mytool', 'lane-a', '加一个导出按钮']), JSON.stringify(w.calls.openView));
+    check('--agent 新建：basedOn 覆盖路由基座，输出带 agent', r.action === 'opened' && r.provider === 'claude' && r.sessionId === 'N1' && r.agent === 'lane-a', JSON.stringify(r));
+    check('--agent 新建：记下 N1 → lane-a', JSON.stringify(recorded(h)) === JSON.stringify({ N1: 'lane-a' }), JSON.stringify(recorded(h)));
+    const wc = world({ cards: [card('claude', 'S1', proj)] });
+    const rc = await open(TEXT, { ...wc.opts, home: h, agent: 'lane-a', pick: { provider: 'claude', sessionId: 'S1' }, router: route({}) });
+    check('--agent 续接同基座会话：用 agent 命令 resume', rc.action === 'opened' && rc.agent === 'lane-a' && sameArgv(wc.calls.openView[0].argv, ['mytool', 'lane-a', '-r', 'S1', TEXT]), JSON.stringify(wc.calls.openView));
+    const wx = world({ cards: [card('claude', 'S1', proj)] });
+    const rx = await open(TEXT, { ...wx.opts, home: h, agent: 'cx', pick: { provider: 'claude', sessionId: 'S1' }, router: route({}) });
+    check('--agent 基座与会话不同：不套用，退回原生命令', rx.agent === 'claude' && sameArgv(wx.calls.openView[0].argv, ['claude', '-r', 'S1', TEXT]), JSON.stringify(rx));
+    const wn = world({ newTty: '/dev/ttys8', liveSeq: [[live('claude', 'X', '/dev/ttys8')]] });
+    const rn = await open('整理本周笔记', { ...wn.opts, home: h, settleMs: 50, agent: 'scribe', forceNew: { provider: 'claude', cwd: proj }, router: route({}) });
+    check('basedOn none 新建：只跑 agent 命令 + 正文，不认会话 id、不记录', rn.action === 'opened' && rn.agent === 'scribe' && rn.sessionId === null && sameArgv(wn.calls.openView[0].argv, ['scribe-cli', '整理本周笔记']) && !('X' in recorded(h)), JSON.stringify(rn));
+    const wu = world({});
+    const ru = await open(TEXT, { ...wu.opts, home: h, agent: 'gone', router: newRoute('claude') });
+    check('--agent 不存在 → failed + 剪贴板，不开视图', ru.action === 'failed' && wu.calls.openView.length === 0 && wu.calls.clip[0] === TEXT, JSON.stringify(ru));
+  }
+
+  // 默认 agent：只作用于新建；句中点名优先
+  {
+    const h = agentHome({ agents: [LANE, CX, SCRIBE], defaultAgent: 'cx' });
+    const w = world({});
+    const r = await open('加一个导出按钮', { ...w.opts, home: h, router: newRoute('claude') });
+    check('默认 agent 生效：路由选 claude，默认 cx(codex) 覆盖', r.action === 'opened' && r.agent === 'cx' && r.provider === 'codex' && sameArgv(w.calls.openView[0].argv, ['mywrap', 'cx', '加一个导出按钮']), JSON.stringify(r));
+    const wm = world({});
+    const rm = await open('用 lane-a 加一个导出按钮', { ...wm.opts, home: h, router: newRoute('codex') });
+    check('句中点名自定义 agent 优先于默认', rm.agent === 'lane-a' && wm.calls.openView[0].argv[0] === 'mytool', JSON.stringify(rm));
+    const wk = world({});
+    const rk = await open('用 claude 加一个导出按钮', { ...wk.opts, home: h, router: newRoute('claude') });
+    check('句中点名 claude、默认基于 codex → 用原生 claude', rk.agent === 'claude' && wk.calls.openView[0].argv[0] === 'claude', JSON.stringify(rk));
+    const wc = world({ cards: [card('claude', 'S1', proj)] });
+    const rc = await open(TEXT, { ...wc.opts, home: h, router: cont('claude', 'S1') });
+    check('默认 agent 不影响续接', rc.agent === 'claude' && sameArgv(wc.calls.openView[0].argv, ['claude', '-r', 'S1', TEXT]), JSON.stringify(rc));
+    const opts = [{ provider: 'claude', sessionId: 'S1', probability: 0.5 }];
+    const rq = await open('加一个导出按钮', { ...w.opts, home: h, router: route({ kind: 'clarify', options: opts, reason: 'x', ranked: [{ kind: 'new', provider: 'claude', cwd: proj, probability: 0.6 }, { kind: 'session', ...opts[0] }] }) });
+    check('clarify 的新建候选与 suggestNew 带上 agent（基座随 agent）', JSON.stringify(rq.ranked) === JSON.stringify([{ kind: 'new', provider: 'codex', cwd: proj, agent: 'cx' }, { kind: 'session', provider: 'claude', sessionId: 'S1' }]) && rq.suggestNew?.agent === 'cx' && rq.suggestNew?.provider === 'codex', JSON.stringify(rq));
+    const hn = agentHome({ agents: [SCRIBE], defaultAgent: 'scribe' });
+    const wn = world({});
+    const rn = await open('整理本周笔记', { ...wn.opts, home: hn, router: newRoute('claude', 0.9) });
+    check('默认 agent basedOn none：路由新建也照样新开它', rn.action === 'opened' && rn.agent === 'scribe' && wn.calls.openView[0].argv[0] === 'scribe-cli' && wn.calls.openView[0].argv.length === 2, JSON.stringify(wn.calls.openView));
+  }
+
+  // 续接沿用记录的 agent：冷 resume、分叉都用它，分叉出的新会话也记下；agent 被删 → 退回原生
+  {
+    const h = agentHome({ agents: [LANE, CX] });
+    fs.writeFileSync(path.join(h, 'session-agents.json'), JSON.stringify({ S1: 'lane-a', C1: 'cx', S9: 'removed-agent' }));
+    const w = world({ cards: [card('claude', 'S1', proj)] });
+    const r = await open(TEXT, { ...w.opts, home: h, router: cont('claude', 'S1') });
+    check('续接沿用记录的 agent（冷 resume）', r.action === 'opened' && r.agent === 'lane-a' && sameArgv(w.calls.openView[0].argv, ['mytool', 'lane-a', '-r', 'S1', TEXT]), JSON.stringify(w.calls.openView));
+    const wx = world({ cards: [card('codex', 'C1', proj)] });
+    await open(TEXT, { ...wx.opts, home: h, router: cont('codex', 'C1') });
+    check('codex 续接沿用记录的 agent，保留 resume 词', sameArgv(wx.calls.openView[0].argv, ['mywrap', 'cx', 'resume', 'C1', TEXT]), JSON.stringify(wx.calls.openView));
+    const wf = world({ cards: [card('claude', 'S1', proj)], newTty: '/dev/ttys6', liveSeq: [[live('claude', 'F1', '/dev/ttys6')]] });
+    const rf = await open(TEXT, { ...wf.opts, home: h, settleMs: 50, router: route({ kind: 'continue', provider: 'claude', sessionId: 'S1', confidence: 0.8, reason: 'x', delivery: 'fork' }) });
+    check('分叉沿用记录的 agent，分叉出的新会话也记下', rf.action === 'opened' && rf.forkedFrom === 'S1' && rf.agent === 'lane-a' && wf.calls.openView[0].argv.slice(0, 5).join(' ') === 'mytool lane-a -r S1 --fork-session' && recorded(h).F1 === 'lane-a', JSON.stringify(rf));
+    const wg = world({ cards: [card('claude', 'S9', proj)] });
+    const rg = await open(TEXT, { ...wg.opts, home: h, router: cont('claude', 'S9') });
+    check('记录的 agent 已不在配置里 → 退回原生命令', rg.agent === 'claude' && sameArgv(wg.calls.openView[0].argv, ['claude', '-r', 'S9', TEXT]), JSON.stringify(rg));
+    const wl = world({ cards: [card('claude', 'S1', proj)], liveSeq: [[live('claude', 'S1', '/dev/ttys1')]], views: [view('V1', '/dev/ttys1')] });
+    const rl = await open(TEXT, { ...wl.opts, home: h, router: cont('claude', 'S1') });
+    check('直写存活会话：输出带记录的 agent', rl.action === 'wrote' && rl.agent === 'lane-a' && wl.calls.openView.length === 0, JSON.stringify(rl));
   }
 }
 

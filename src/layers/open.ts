@@ -12,12 +12,17 @@
 //   F  delivery === 'fork' 的续接：绝不写进开着的视图、绝不在原 id 上 resume；一律新开视图执行 forkArgv，
 //      原会话正在某个进程里跑也照样分叉（分叉是新 id，不违反"同一会话不二开"）。分叉档续接的正文前加路由说明；
 //      路由自动新建（带置信度的 new，不论档位）加"自动新建在项目 X"的说明（routing-note.ts）；人工 pick / forceNew 与 direct 档续接不加。
+//   G  用哪个 agent 的命令（agents.ts）：新建 = 显式 agent > 句中点名的自定义 agent > 句中点名的 claude/codex
+//      （默认 agent 同基座时仍用默认）> 默认 agent > 路由选的基座，agent 的 basedOn 覆盖路由选的 Provider；
+//      续接/分叉/直写 = 与会话同基座的显式 agent > 会话记录的 agent（仍在配置里且同基座）> 原生命令。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { ntrHome } from './providers/common.ts';
 import { routingNote, routingNoteNew } from './routing-note.ts';
+import { applyAgent, loadAgents, lookupSessionAgent, matchAgentInText, rememberSessionAgent, type AgentConfig } from './agents.ts';
+import { namedProvider } from './router/v3.ts';
 import type {
   KeyPress,
   LiveSession,
@@ -45,6 +50,10 @@ export interface OpenOptions {
   pick?: { provider: ProviderId; sessionId: string };
   /** 人明确要新建 */
   forceNew?: { provider: ProviderId; cwd?: string };
+  /** 人指定用哪个 agent（agents.ts 的 id）；不存在就 failed */
+  agent?: string;
+  /** agent 配置与会话归属记录所在目录；缺省 $NTR_HOME|~/.ntr */
+  home?: string;
   /** 新 tab 开进指定 iTerm 窗口（测试隔离；给了就固定用 iTerm） */
   windowId?: number;
   /** 唤起入口前前台终端（iTerm 或 Terminal）会话的 tty */
@@ -308,6 +317,37 @@ export async function open(text: string, opts: OpenOptions): Promise<OpenOutcome
   const failed = async (why: string): Promise<OpenOutcome> => finish({ action: 'failed', why: await keep(why) });
 
   try {
+    const home = opts.home ?? ntrHome();
+    const { agents, defaultAgent } = loadAgents(home);
+    const agentById = (id: string | null | undefined): AgentConfig | undefined => (id ? agents.find((a) => a.id === id) : undefined);
+    const builtinAgent = (p: ProviderId): AgentConfig => agentById(p)!;
+    const explicit = agentById(opts.agent);
+    if (opts.agent && !explicit) return await failed(`没有名为 ${opts.agent} 的 agent（看 settings.json 的 agents）`);
+    /** 新建用的 agent（G）；base 是路由/人选的 Provider */
+    const newAgent = (base: ProviderId): AgentConfig => {
+      if (explicit) return explicit;
+      const matched = matchAgentInText(text, agents);
+      if (matched) return matched;
+      const dflt = agentById(defaultAgent);
+      const named = namedProvider(text);
+      if (named) return dflt?.basedOn === named ? dflt : builtinAgent(named);
+      return dflt ?? builtinAgent(base);
+    };
+    /** 已有会话用的 agent（G） */
+    const sessionAgent = (p: ProviderId, sessionId: string): AgentConfig => {
+      if (explicit?.basedOn === p) return explicit;
+      const recorded = agentById(lookupSessionAgent(home, sessionId));
+      return recorded?.basedOn === p ? recorded : builtinAgent(p);
+    };
+    const remember = (sessionId: string | null, agent: AgentConfig) => {
+      if (!sessionId) return;
+      try {
+        rememberSessionAgent(home, sessionId, agent.id);
+      } catch {
+        /* 记不下只影响下次续接沿用哪个命令，不影响这次送达 */
+      }
+    };
+
     const allLive = async (): Promise<LiveSession[]> => (await Promise.all(opts.providers.map((p) => p.liveSessions()))).flat();
     const cards: SessionCard[] = (await Promise.all(opts.providers.map((p) => p.listSessions()))).flat();
 
@@ -338,42 +378,55 @@ export async function open(text: string, opts: OpenOptions): Promise<OpenOutcome
       // 全部候选按 Router 的顺序透传：排第二及以后的"项目内新建"也带着目录，不退化成新目录
       type Ranked = NonNullable<Extract<OpenOutcome, { action: 'clarify' }>['ranked']>;
       const ranked: Ranked = [];
+      const asNew = (provider: ProviderId, cwd: string | null) => {
+        const a = newAgent(provider);
+        return { provider: a.basedOn === 'none' ? provider : a.basedOn, cwd, agent: a.id };
+      };
+      const suggest = suggestNew ? asNew(suggestNew.provider, suggestNew.cwd) : null;
       for (const o of rankedIn ?? []) {
-        if (o.kind === 'new' && o.provider) ranked.push({ kind: 'new', provider: o.provider, cwd: o.cwd ?? null });
+        if (o.kind === 'new' && o.provider) ranked.push({ kind: 'new', ...asNew(o.provider, o.cwd ?? null) });
         else if (o.kind === 'session' && o.provider && o.sessionId) ranked.push({ kind: 'session', provider: o.provider, sessionId: o.sessionId });
       }
-      return finish({ action: 'clarify', options: decision.options, reason: decision.reason, suggestNew, ...(ranked.length ? { ranked } : {}) });
+      return finish({ action: 'clarify', options: decision.options, reason: decision.reason, suggestNew: suggest, ...(ranked.length ? { ranked } : {}) });
     }
 
     // ---- new ----
     if (decision.kind === 'new') {
-      const provider = byId.get(decision.provider);
-      if (!provider) return await failed(`没有 ${decision.provider} 的 Provider`);
+      const agent = newAgent(decision.provider);
+      // basedOn = none：与原生会话无关的命令，没有 Provider 能认出它的会话 id
+      const provider = agent.basedOn === 'none' ? null : byId.get(agent.basedOn);
+      if (agent.basedOn !== 'none' && !provider) return await failed(`没有 ${agent.basedOn} 的 Provider`);
+      decisionLog.agent = agent.id;
       // 不预先检查目录是否存在：项目常在 ~/Desktop、~/Documents 下，stat 会触发 macOS 文件夹授权弹框，被拒时还会误判为不存在。
       // 命令是 `cd <目录> && …`，目录不在时 claude 不会启动，iTerm 里能看到报错，正文也在那条命令里。
       const cwd = decision.cwd ?? newTaskDir(opts.tasksRoot ?? path.join(os.homedir(), 'ntr-tasks'), text);
       // 路由自动新建（有置信度）一律带说明，让新会话自查是否开错了目录；人工 --new（置信度 null）不加
       const body = decision.confidence !== null ? routingNoteNew(text, decision.confidence, path.basename(cwd)) : text;
-      const view = await opts.surface.openView(cwd, provider.newArgv(body), { windowId: opts.windowId });
-      const sessionId = await settle(provider, view, opts.settleMs ?? 2500);
+      const argv = applyAgent(agent, provider ? provider.newArgv(body) : [], 'new', body)!;
+      const view = await opts.surface.openView(cwd, argv, { windowId: opts.windowId });
+      const sessionId = provider ? await settle(provider, view, opts.settleMs ?? 2500) : null;
+      remember(sessionId, agent);
       const nativePrompt = await startupPrompt(opts.surface, view);
-      return finish({ action: 'opened', viewId: view.viewId, provider: provider.id, sessionId, cwd, ...(nativePrompt ? { nativePrompt } : {}) });
+      return finish({ action: 'opened', viewId: view.viewId, provider: provider?.id ?? decision.provider, sessionId, cwd, agent: agent.id, ...(nativePrompt ? { nativePrompt } : {}) });
     }
 
     // ---- continue ----
     const provider = byId.get(decision.provider);
     if (!provider) return await failed(`没有 ${decision.provider} 的 Provider`);
     const sessionId = decision.sessionId;
-    const target = { provider: provider.id, sessionId };
+    const agent = sessionAgent(provider.id, sessionId);
+    decisionLog.agent = agent.id;
+    const target = { provider: provider.id, sessionId, agent: agent.id };
 
     // 分叉档：不看原会话是否存活、开在哪，一律新开视图分叉（F）。原会话的 cwd 从索引取
     if (decision.delivery === 'fork') {
       const card = cards.find((c) => c.provider === provider.id && c.sessionId === sessionId);
       if (!card) return await failed(`找不到会话 ${provider.id}:${sessionId}`);
-      const view = await opts.surface.openView(card.cwd, provider.forkArgv(sessionId, routingNote(text, decision.confidence)), { windowId: opts.windowId });
+      const view = await opts.surface.openView(card.cwd, applyAgent(agent, provider.forkArgv(sessionId, routingNote(text, decision.confidence)), 'fork')!, { windowId: opts.windowId });
       const forkId = await settle(provider, view, opts.settleMs ?? 2500, sessionId);
+      remember(forkId, agent);
       const nativePrompt = await startupPrompt(opts.surface, view);
-      return finish({ action: 'opened', viewId: view.viewId, provider: provider.id, sessionId: forkId, cwd: card.cwd, forkedFrom: sessionId, confidence: decision.confidence, ...(nativePrompt ? { nativePrompt } : {}) });
+      return finish({ action: 'opened', viewId: view.viewId, provider: provider.id, sessionId: forkId, agent: agent.id, cwd: card.cwd, forkedFrom: sessionId, confidence: decision.confidence, ...(nativePrompt ? { nativePrompt } : {}) });
     }
 
     // 写入前立即重新取：存活映射与视图列表都用此刻的，而不是路由时的
@@ -382,7 +435,7 @@ export async function open(text: string, opts: OpenOptions): Promise<OpenOutcome
     if (holders.length === 0) {
       const card = cards.find((c) => c.provider === provider.id && c.sessionId === sessionId);
       if (!card) return await failed(`找不到会话 ${provider.id}:${sessionId}`);
-      const view = await opts.surface.openView(card.cwd, provider.resumeArgv(sessionId, text), { windowId: opts.windowId });
+      const view = await opts.surface.openView(card.cwd, applyAgent(agent, provider.resumeArgv(sessionId, text), 'resume')!, { windowId: opts.windowId });
       await settle(provider, view, opts.settleMs ?? 2500);
       const nativePrompt = await startupPrompt(opts.surface, view);
       return finish({ action: 'opened', viewId: view.viewId, ...target, cwd: card.cwd, ...(nativePrompt ? { nativePrompt } : {}) });

@@ -112,6 +112,21 @@ scripts/login-item.sh install            # 可选：登录后自动启动；unin
 
 新建的会话放在 `~/ntr-tasks/<这句话的简称>-<编号>` 里；设置 `NTR_TASKS_DIR` 可以换一个目录。
 
+### 自定义 agent
+
+在 claude / codex 之上套你自己的启动命令（比如设置了环境或账号的包装脚本），新建任务时在选去处列表里选它。托盘菜单「Agent 设置…」里添加。
+
+- **字段**：名称；启动命令（替换开头的 `claude` / `codex`，参数照常接在后面）；基座 `claude` / `codex` / 无；默认（新建任务时预选）。
+- **规则**：命令必须是可执行文件或脚本，shell alias 不会展开。无基座的 agent 只能新建，不能续接。用某个 agent 开的会话，续接时自动沿用同一个 agent；agent 被删掉就退回原生命令。
+- 配置存在 `~/.ntr/settings.json`：
+
+```json
+{ "agents": [{ "id": "lane-a", "label": "Lane A", "argv": ["mytool", "lane-a"], "basedOn": "claude" }],
+  "defaultAgent": "lane-a" }
+```
+
+命令行：`npm run ntr -- agents --json` 列出可用 agent，`npm run ntr -- open "<一句话>" --new claude --agent lane-a` 用指定 agent 新建会话（`--agent` 配合 `--pick` 时须与该会话同基座）。
+
 ## 语音唤醒（实验）
 
 在菜单栏勾选 **「语音唤醒」**，然后说 **"小卡拉米"**（菜单栏「修改唤醒词…」可以换成任意 3～6 个汉字）和你要派的活，一口气说完或者听到"叮"一声再说都行。唤醒后弹出与快捷键相同的输入框，你说的话边说边出现在框里；说完倒计时 3 秒自动发送，期间按任意键停下来改，按 Esc 取消。结果显示在框里并读给你听；拿不准送到哪时照常在框里列出候选。框里原本有没发出去的话时，语音的字接在后面，不自动发送。

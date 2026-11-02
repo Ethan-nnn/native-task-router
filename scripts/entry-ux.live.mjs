@@ -66,11 +66,11 @@ try {
   send({ cmd: 'enter' });
   let pc = null;
   for (let i = 0; i < 30; i++) { await sleep(150); pc = await probe(); if (pc.mode === 'choose') break; }
-  check('拿不准 → 列表，默认选中第 1 项', pc.mode === 'choose' && pc.sel === 0 && JSON.stringify(pc.items) === JSON.stringify(['claude:C1', 'codex:C2', 'NEW']), JSON.stringify(pc));
+  check('拿不准 → 列表，默认选中第 1 项', pc.mode === 'choose' && pc.sel === 0 && JSON.stringify(pc.items) === JSON.stringify(['claude:C1', 'codex:C2', 'NEW:claude', 'NEW:codex']), JSON.stringify(pc));
   await key('ArrowDown');
   check('↓ 移到第 2 项', (await probe()).sel === 1);
   await key('ArrowUp'); await key('ArrowUp');
-  check('↑ 越过顶部回绕到最后一项', (await probe()).sel === 2);
+  check('↑ 越过顶部回绕到最后一项', (await probe()).sel === 3);
   await key('ArrowDown'); await key('ArrowDown');
   send({ cmd: 'shot', file: path.join(D, '2-choose.png') });
   await sleep(200);

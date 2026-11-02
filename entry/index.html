@@ -86,6 +86,8 @@
   li.sel .sub.more { white-space: normal; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
   .who { display: inline-block; font-size: 10px; line-height: 15px; padding: 0 5px; margin-right: 6px; border-radius: 4px; background: var(--kbd); color: var(--kbd-fg); vertical-align: 1px; }
   .who.it { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--accent); }
+  /* 行内小标记（如新建 agent 的「默认」）：与 .who.it 同色，但不受皮肤对 .who 的改写影响 */
+  .tag { flex: none; font-size: 10px; line-height: 15px; padding: 0 5px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--accent); }
   .meta { flex: none; display: flex; align-items: center; padding-top: 1px; font-size: 11.5px; color: var(--dim); }
   .time { color: var(--faint); font-size: 11px; }
   .st { display: flex; align-items: center; gap: 6px; }
@@ -358,6 +360,7 @@
     zh: {
       placeholder: '说一句话，回车发送 · Shift+回车换行 · ← 任务列表', untitled: '(无标题)',
       newItem: (p, dir) => `新建 ${p} 会话 · ${dir || '新目录'}`, last: '上次：', recent: '最近：',
+      agentDefault: '默认', agentBase: (p) => `${p} 基座`, agentNewOnly: '仅新建，不能续接',
       chooseKeys: [['↑↓', '选择'], ['↵', '确认'], ['1–9', '直选'], ['N', '新建'], ['Esc', '取消']],
       taskKeys: (hasText) => [['↑↓ 1–9', '选择'], ['↵', hasText ? '发给它' : '设为发送目标'], ['⌘N', '在该项目新开'], ['Esc', '返回']],
       to: '→ 发往 ', escCancel: 'Esc 取消', notSent: (r) => `没有自动发送：${r}`, unsure: '拿不准，选一个去处：',
@@ -383,6 +386,7 @@
     en: {
       placeholder: 'Say one sentence · ↵ send · ⇧↵ newline · ← tasks', untitled: '(untitled)',
       newItem: (p, dir) => `New ${p} session · ${dir || 'new folder'}`, last: 'Last: ', recent: 'Recent: ',
+      agentDefault: 'default', agentBase: (p) => `based on ${p}`, agentNewOnly: 'new only, cannot resume',
       chooseKeys: [['↑↓', 'select'], ['↵', 'send'], ['1–9', 'pick'], ['N', 'new'], ['Esc', 'cancel']],
       taskKeys: (hasText) => [['↑↓ 1–9', 'select'], ['↵', hasText ? 'send to it' : 'set as target'], ['⌘N', 'new in this project'], ['Esc', 'back']],
       to: '→ to ', escCancel: 'Esc cancel',
@@ -488,12 +492,13 @@
   const hue = (s) => { let h = 0; for (const ch of String(s)) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   let rowN = 0; // 本次渲染的第几行（入场动画错开用）
-  function row(i, { title, project, provider, who, sub, more, state, stateText, time }) {
+  function row(i, { title, tag, project, provider, who, sub, more, state, stateText, time }) {
     const li = el('li', [i === sel && 'sel', state].filter(Boolean).join(' '));
     li.style.setProperty('--d', rowN++);
     li.appendChild(el('span', 'num', i < 9 ? String(i + 1) : ''));
     const main = el('div', 'main'), top = el('div', 'top');
     top.appendChild(el('span', 't', title));
+    if (tag) top.appendChild(el('span', 'tag', tag));
     if (project) { const c = el('span', 'chip', project); c.style.setProperty('--h', hue(project)); top.appendChild(c); }
     if (provider) { const p = el('span', 'prov ' + provider); p.dataset.n = provider; p.innerHTML = PROV_ICON[provider] || ''; top.appendChild(p); }
     main.appendChild(top);
@@ -521,6 +526,28 @@
     else if (c) { if (c.last) { who = 'you'; sub = oneLine(c.last); } if (c.updatedAt) time = S.ago(minutesAgo(c.updatedAt)); }
     const state = it.prompt ? 'waiting' : it.state || null;
     row(i, { title: titleOf(it), project: c && c.project, provider: it.provider, who, sub, more: true, state, stateText: it.prompt ? S.apState : state && (S.state[state] || state), time });
+  }
+
+  // 新建按 agent 展开：路由（内核）给这个新建选的 agent 在最前，其次默认 agent，其余按配置顺序；每个 agent 一行。
+  // agent 列表每次唤起入口最多拉一次（getAgents），设置窗口改过之后下次唤起就是新的；拉取失败只剩内置 claude / codex。
+  const BUILTIN_AGENTS = ['claude', 'codex'].map((p) => ({ id: p, label: p, basedOn: p }));
+  let agentsP = null;
+  const getAgents = () => agentsP || (agentsP = Promise.resolve().then(() => window.ntr.agents()).catch(() => null));
+  function expandNew(it, ag) {
+    const all = ag && ag.agents && ag.agents.length ? ag.agents : BUILTIN_AGENTS;
+    const dflt = ag && all.some((a) => a.id === ag.defaultAgent) ? ag.defaultAgent : null;
+    // 内核没给 agent（旧 CLI、无 ranked 的兜底新建）时退回默认 agent，再退回路由选的基座
+    const first = all.some((a) => a.id === it.agent) ? it.agent : dflt || it.provider;
+    const rank = (a) => (a.id === first ? 0 : a.id === dflt ? 1 : 2);
+    return all.map((a, n) => [a, n]).sort((x, y) => rank(x[0]) - rank(y[0]) || x[1] - y[1]).map(([a]) => ({
+      kind: 'new', cwd: it.cwd, provider: a.basedOn === 'none' ? 'claude' : a.basedOn,
+      agent: a.id, agentLabel: a.label, basedOn: a.basedOn, isDefault: a.id === dflt, builtin: BUILTIN_AGENTS.some((b) => b.id === a.id),
+    }));
+  }
+  function agentRow(it, i) {
+    const note = it.basedOn === 'none' ? S.agentNewOnly : it.builtin ? '' : S.agentBase(it.basedOn);
+    row(i, { title: S.newItem(it.agentLabel, it.cwd ? it.cwd.split('/').pop() : ''), tag: it.isDefault ? S.agentDefault : null,
+      provider: it.basedOn === 'none' ? null : it.basedOn, sub: note });
   }
 
   function renderTasks() {
@@ -568,7 +595,7 @@
       hint.innerHTML = S.apKeys.map(([k, v]) => `<span><kbd>${k}</kbd>${v}</span>`).join('');
     } else if (mode === 'choose') {
       items.forEach((it, i) => {
-        if (it.kind === 'new') return row(i, { title: newTitle(it), provider: it.provider });
+        if (it.kind === 'new') return it.agent ? agentRow(it, i) : row(i, { title: newTitle(it), provider: it.provider });
         const c = it.card;
         row(i, { title: titleOf(it), project: c && c.project, provider: it.provider, sub: it.lastInput ? S.last + it.lastInput : (c && c.last ? S.recent + c.last : '') });
       });
@@ -612,6 +639,7 @@
   // 请求还在路上时不动界面，结果回来照常显示（拿不准的候选不能因为重开窗口而丢掉）。
   function onShow() {
     if (inflight) return void reportSize();
+    agentsP = null;
     if (mode === 'input' || mode === 'tasks' || mode === 'skin') return backToInput();
     // 再次唤起：选项框可能已经过时（人在终端里处理过），拿不准/审批都退回输入，没发出去的话原样保留
     if (mode === 'choose' || mode === 'approve' || lastAction === 'failed') return backToInput(input.value);
@@ -676,15 +704,17 @@
     if (r.action === 'failed') flashResult('bad');
     else if ((r.action === 'wrote' || r.action === 'answered' || r.action === 'opened') && !r.nativePrompt) flashResult('ok');
     if (r.action === 'clarify') {
+      const ag = await getAgents();
       const sessions = r.options.map((o) => ({ kind: 'session', ...o }));
-      const fallbackNew = { kind: 'new', provider: (r.suggestNew && r.suggestNew.provider) || 'claude', cwd: r.suggestNew ? r.suggestNew.cwd : null };
+      const fallbackNew = { kind: 'new', provider: (r.suggestNew && r.suggestNew.provider) || 'claude', cwd: r.suggestNew ? r.suggestNew.cwd : null, agent: r.suggestNew && r.suggestNew.agent };
       if (r.ranked && r.ranked.length) {
         // 按 Router 的顺序列出（含各项目内的"新建"及其目录）；会话项沿用 options 里带卡片的那份
         const byKey = new Map(sessions.map((x) => [x.provider + ':' + x.sessionId, x]));
-        items = r.ranked.map((o) => (o.kind === 'new' ? { kind: 'new', provider: o.provider, cwd: o.cwd || null } : byKey.get(o.provider + ':' + o.sessionId))).filter(Boolean);
+        items = r.ranked.map((o) => (o.kind === 'new' ? { kind: 'new', provider: o.provider, cwd: o.cwd || null, agent: o.agent } : byKey.get(o.provider + ':' + o.sessionId))).filter(Boolean);
         for (const x of sessions) if (!items.includes(x)) items.push(x);
         if (!items.some((x) => x.kind === 'new')) items.push(fallbackNew);
       } else items = r.suggestNew ? [fallbackNew, ...sessions] : [...sessions, fallbackNew];
+      items = items.flatMap((x) => (x.kind === 'new' ? expandNew(x, ag) : [x]));
       sel = 0; mode = 'choose';
       say(r.reason ? S.notSent(r.reason) : S.unsure);
       render();
@@ -704,6 +734,7 @@
     text = input.value.trim();
     if (!text) return;
     say(S.routing);
+    if (!target) getAgents(); // 与路由并行拉 agent 列表，拿不准时展开"新建"不再多等
     if (target && target.kind === 'new') run(window.ntr.pick({ text, new: true, provider: target.provider, cwd: target.cwd }));
     else if (target) run(window.ntr.pick({ text, provider: target.provider, sessionId: target.sessionId }));
     else run(window.ntr.submit(text, viaVoice));
@@ -721,7 +752,7 @@
     }
     if (mode === 'choose') {
       say(it.kind === 'new' ? S.creating : S.sending);
-      run(it.kind === 'new' ? window.ntr.pick({ text, new: true, provider: it.provider, cwd: it.cwd }) : window.ntr.pick({ text, provider: it.provider, sessionId: it.sessionId }));
+      run(it.kind === 'new' ? window.ntr.pick({ text, new: true, provider: it.provider, cwd: it.cwd, ...(it.agent ? { agent: it.agent } : {}) }) : window.ntr.pick({ text, provider: it.provider, sessionId: it.sessionId }));
       return;
     }
     // 任务列表：停在审批框的任务直接在框里选（正文先拿着）；其余按原逻辑
@@ -793,7 +824,7 @@
 
   // 验收探针（入口 stdin 控制通道读取界面状态用；只读）
   window.__ntrProbe = () => ({
-    mode, inflight, lastAction, sel, items: items.map((it) => (it.kind === 'new' ? 'NEW' : it.sessionId ? `${it.provider}:${it.sessionId}` : `OPT:${it.label}`)),
+    mode, inflight, lastAction, sel, items: items.map((it) => (it.kind === 'new' ? (it.agent ? 'NEW:' + it.agent : 'NEW') : it.sessionId ? `${it.provider}:${it.sessionId}` : `OPT:${it.label}`)),
     target: target ? (target.kind === 'new' ? `new:${target.provider}:${target.cwd}` : `${target.provider}:${target.sessionId}`) : null, filter: filter.value,
     ap: mode === 'approve' && ap ? { q: ap.question, ctx: ap.context, n: ap.options.length } : null,
     value: input.value, inputHeight: input.getBoundingClientRect().height, lineHeight: parseFloat(getComputedStyle(input).lineHeight),

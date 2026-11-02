@@ -1,4 +1,5 @@
-// ntr CLI：`node src/layers/cli.ts open "<一句话>" [--json] [--pick claude:<id> [--answer 1-9]] [--new claude|codex] [--focused-tty /dev/ttysN]`
+// ntr CLI：`node src/layers/cli.ts open "<一句话>" [--json] [--pick claude:<id> [--answer 1-9]] [--new claude|codex] [--agent <id>] [--focused-tty /dev/ttysN]`
+// --agent：用 settings.json 里配置的 agent 命令启动/续接（见 agents.ts）；`agents --json` 列出可用 agent。
 // 目标停在审批/选择框时：--answer N 替人选第 N 项再送达正文（正文可空，等于只答题）；不带 --answer 返回 awaiting-approval。
 // 另有 `sessions`（卡片摘要）、`live`（存活映射）。入口窗口（entry/main.cjs）以子进程调用 `open --json`。
 // 终端：iTerm 与 Terminal 都支持；新开会话去哪个见 surfaces/multi.ts 的 pickTarget（NTR_TERMINAL=iterm|terminal 可指定）。
@@ -13,6 +14,8 @@ import { interimRouter } from './router/interim.ts';
 import { createRouterV2 } from './router/v2.ts';
 import { createRouterV3 } from './router/v3.ts';
 import { guarded } from './guard.ts';
+import { loadAgents } from './agents.ts';
+import { ntrHome } from './providers/common.ts';
 import { approvalPrompt, entryLogPath, open, parsePrompt, readHistory, readPrevious, startupWaits, SCREEN_TAIL_LINES } from './open.ts';
 import type { OpenOutcome, Provider, ProviderId, Router, SessionCard } from './types.ts';
 
@@ -135,6 +138,13 @@ async function main(): Promise<number> {
     console.log(JSON.stringify({ running: [...running, ...startup], recent }));
     return 0;
   }
+  if (cmd === 'agents') {
+    // 入口的 agent 选择器读这个：内置 claude/codex 在前，其后是 settings.json 里的配置
+    const r = loadAgents(ntrHome());
+    if (args.includes('--json')) console.log(JSON.stringify(r));
+    else for (const a of r.agents) console.log(`${a.id === r.defaultAgent ? '*' : ' '} ${a.id}\t${a.label}\t${a.basedOn}\t${a.argv.join(' ')}`);
+    return 0;
+  }
   if (cmd === 'live') {
     const live = (await Promise.all(providers.map((p) => p.liveSessions()))).flat();
     const views = await terminals().listViews();
@@ -142,7 +152,7 @@ async function main(): Promise<number> {
     return 0;
   }
   if (cmd !== 'open') {
-    console.error('用法: ntr open "<一句话>" [--json] [--pick claude:<id> [--answer 1-9]] [--new claude|codex [--cwd <目录>]] [--focused-tty /dev/ttysN] | route "<一句话>"（只判断不送达） | sessions | live | history | tasks');
+    console.error('用法: ntr open "<一句话>" [--json] [--pick claude:<id> [--answer 1-9]] [--new claude|codex [--cwd <目录>]] [--agent <id>] [--focused-tty /dev/ttysN] | route "<一句话>"（只判断不送达） | sessions | live | history | tasks | agents [--json]');
     return 2;
   }
 
@@ -151,6 +161,7 @@ async function main(): Promise<number> {
   const pickRaw = flag(args, '--pick');
   const newRaw = flag(args, '--new');
   const newCwd = flag(args, '--cwd');
+  const agentId = flag(args, '--agent');
   const answerRaw = flag(args, '--answer');
   const focusedTty = flag(args, '--focused-tty') ?? null;
   const win = flag(args, '--window-id') ?? process.env.NTR_WINDOW_ID;
@@ -184,6 +195,10 @@ async function main(): Promise<number> {
     console.error('--new 取值: claude | codex');
     return 2;
   }
+  if (agentId !== undefined && !loadAgents(ntrHome()).agents.some((a) => a.id === agentId)) {
+    console.error(`--agent 取值: ${loadAgents(ntrHome()).agents.map((a) => a.id).join(' | ')}`);
+    return 2;
+  }
 
   const g = guarded(terminals(focusedTty), codexQueue);
   const outcome = await open(text, {
@@ -193,6 +208,7 @@ async function main(): Promise<number> {
     pick,
     answer,
     forceNew: newRaw === undefined ? undefined : { provider: newRaw as ProviderId, cwd: newCwd },
+    agent: agentId,
     focusedTty,
     windowId: win ? Number(win) : undefined,
     queue: { codex: g.queue },

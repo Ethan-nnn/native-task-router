@@ -4,6 +4,8 @@ contextBridge.exposeInMainWorld('ntr', {
   pick: (choice) => ipcRenderer.invoke('pick', choice),
   cancel: () => ipcRenderer.send('cancel'),
   tasks: () => ipcRenderer.invoke('tasks'),
+  agents: () => ipcRenderer.invoke('agents'),
+  saveAgents: (p) => ipcRenderer.invoke('agents-save', p),
   lang: () => ipcRenderer.invoke('lang'),
   skin: () => ipcRenderer.invoke('skin'),
   setSkin: (id) => ipcRenderer.invoke('set-skin', id),

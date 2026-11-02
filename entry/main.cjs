@@ -45,6 +45,8 @@ const T = {
     opened: (p, cwd) => `已新开 ${p}：${cwd}`, forked: (l, c) => `已分叉续接 ${l} · 置信度 ${c}`, failed: (why) => `失败：${why}`,
     apWaiting: (q) => `任务在等批准${q ? `：${q}` : '，回到入口选一下'}`, apThen: (n) => `（先选了选项 ${n}）`, apDone: (n) => `已选选项 ${n}`, apGone: '屏幕已不在选项框，没有按键',
     trayShow: (k) => `唤起输入框（${k}）`, trayHotkey: '修改快捷键…', trayLogin: '开机自动启动', trayQuit: '退出', hotkeyTitle: '修改快捷键',
+    trayAgents: 'Agent 设置…', agentsTitle: 'Agent 设置', agBadLabel: '名称不能为空', agBadArgv: (l) => `「${l}」的启动命令为空`, agBadBase: (l) => `「${l}」的基座无效`,
+    agReserved: (l) => `「${l}」与内置的 claude / codex 重名，换个名称`,
     upCheck: '检查更新…', upTo: (v) => `更新到 ${v} 并重启`, upBusy: (v) => `正在更新到 ${v}…`,
     upLatest: (v) => `已是最新版本（${v}）`, upFound: (v, cur) => `发现新版本 ${v}（当前 ${cur}）`, upNow: '更新并重启', upNotes: '查看更新说明', upLater: '稍后',
     addonInstall: '安装远程附加包…', addonRemove: '卸载远程附加包…', addonMissing: '附加包未加载，请重新安装', addonTrust: '这是一份可执行附加包，将使用本机权限运行。只安装可信来源；版本和文件校验不等于安全认证。安装后远程保持关闭，请在菜单中主动启用。', addonConfirm: '安装', addonCancel: '取消', addonInstalled: (v) => `附加包 ${v} 已安装，远程保持关闭。请在菜单中主动启用。`, addonDelete: '卸载将关闭附加功能并删除附加包；配置、令牌和任务历史会保留。', addonRemoved: '附加包已卸载，配置和历史已保留。', addonFailed: '附加包操作失败',
@@ -63,6 +65,8 @@ const T = {
     opened: (p, cwd) => `Opened ${p} in a new tab: ${cwd}`, forked: (l, c) => `Forked and continued ${l} · confidence ${c}`, failed: (why) => `Failed: ${why}`,
     apWaiting: (q) => `A task is waiting for your approval${q ? `: ${q}` : '. Pick an option in the input box.'}`, apThen: (n) => ` (approved option ${n} first)`, apDone: (n) => `Selected option ${n}`, apGone: 'The prompt was already handled; no key was sent',
     trayShow: (k) => `Open input box (${k})`, trayHotkey: 'Change hotkey…', trayLogin: 'Open at login', trayQuit: 'Quit', hotkeyTitle: 'Change hotkey',
+    trayAgents: 'Agent settings…', agentsTitle: 'Agent settings', agBadLabel: 'Name is empty', agBadArgv: (l) => `"${l}" has no command`, agBadBase: (l) => `"${l}" has an invalid base`,
+    agReserved: (l) => `"${l}" clashes with the built-in claude / codex. Pick another name.`,
     upCheck: 'Check for updates…', upTo: (v) => `Update to ${v} and restart`, upBusy: (v) => `Updating to ${v}…`,
     upLatest: (v) => `You're on the latest version (${v})`, upFound: (v, cur) => `Version ${v} is available (you have ${cur})`, upNow: 'Update and restart', upNotes: 'Release notes', upLater: 'Later',
     addonInstall: 'Install remote add-on…', addonRemove: 'Uninstall remote add-on…', addonMissing: 'Add-on failed to load; reinstall it', addonTrust: 'This executable add-on runs with local permissions. Install only from a trusted source. Version and file validation is not a security certification. Remote access stays off after installation; enable it from the menu.', addonConfirm: 'Install', addonCancel: 'Cancel', addonInstalled: (v) => `Add-on ${v} installed. Remote access stays off; enable it from the menu.`, addonDelete: 'Uninstall closes the add-on and removes its files. Configuration, tokens and task history are kept.', addonRemoved: 'Add-on uninstalled. Configuration and history were kept.', addonFailed: 'Add-on operation failed',
@@ -344,8 +348,10 @@ ipcMain.handle('submit', async (_e, text, viaVoice) => {
 });
 ipcMain.on('voice-draft', () => speak(t().voiceDraft));
 ipcMain.handle('pick', async (_e, c) => {
+  // --new 只给出基座；用哪个命令由 agent 决定（CLI 里 agent 的 basedOn 覆盖这个基座，见 src/layers/agents.ts）
   const prov = c.provider === 'codex' || (!c.provider && process.env.NTR_DEFAULT_PROVIDER === 'codex') ? 'codex' : 'claude';
   const args = ['open', '--json', ...(c.new ? ['--new', prov, ...(c.cwd ? ['--cwd', String(c.cwd)] : [])] : ['--pick', `${c.provider}:${c.sessionId}`])];
+  if (c.agent) args.push('--agent', String(c.agent));
   // 目标停在选项框：先替人选这一项，选完 CLI 自动把正文发过去（正文可空 = 只答题）
   if (c.answer) args.push('--answer', String(Math.max(1, Math.min(9, Number(c.answer) || 1))));
   const text = String(c.text ?? '');
@@ -358,6 +364,12 @@ ipcMain.on('resize', (_e, h) => {
   const hh = Math.max(48, Math.min(640, Math.round(Number(h) || 0)));
   if (win && win.getContentSize()[1] !== hh) win.setContentSize(WIDTH, hh);
 });
+// 可用的 agent（内置 claude/codex + settings.json 里配置的），给 agent 选择器用
+ipcMain.handle('agents', () => new Promise((resolve) => {
+  execFile(process.execPath, [CLI, 'agents', '--json'], { env: childEnv(), timeout: 15_000 }, (_err, stdout) => {
+    try { const o = JSON.parse(stdout.trim().split('\n').pop()); resolve({ agents: o.agents || [], defaultAgent: o.defaultAgent ?? null }); } catch { resolve({ agents: [], defaultAgent: null }); }
+  });
+}));
 // ← 任务列表：终端里开着的会话 + 其余最近会话
 ipcMain.handle('tasks', () => new Promise((resolve) => {
   execFile(process.execPath, [CLI, 'tasks'], { env: childEnv(), timeout: 30_000, maxBuffer: 8 << 20 }, (_err, stdout) => {
@@ -458,6 +470,65 @@ ipcMain.handle('set-hotkey', (_e, acc) => {
   return { ok: true, hotkey: a, pretty: prettyKey(a) };
 });
 
+// ---- Agent 设置（自定义 agent 存在 settings.json 的 agents / defaultAgent；格式与校验规则见 src/layers/agents.ts） ----
+let agentsWin = null;
+function openAgentsWindow() {
+  if (agentsWin && !agentsWin.isDestroyed()) return agentsWin.focus();
+  agentsWin = new BrowserWindow({
+    width: 560, height: 760, minWidth: 460, minHeight: 420, minimizable: false, maximizable: false, title: t().agentsTitle,
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true },
+  });
+  agentsWin.loadFile(path.join(__dirname, 'agents.html'));
+  if (process.platform === 'darwin') app.show();
+  agentsWin.on('closed', () => { agentsWin = null; });
+}
+const BUILTIN_AGENT_IDS = ['claude', 'codex'];
+// 名称 → id：小写，非字母数字变 -；全是非 ASCII（如中文名）时用 agent
+const agentSlug = (label) => label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'agent';
+// 命令是否能找到对应的可执行文件：用登录交互 shell 的 PATH 找。终端里启动时每个词都加了引号（surfaces/iterm.ts shellQuote），
+// alias / 函数不会被展开，所以用 whence -p 只按 PATH 找文件（command -v 会把同名 alias 当成找到，或把 ls 这类被 alias 遮住的命令当成没有）
+const findExecutable = (cmd) => new Promise((resolve) => {
+  execFile('/bin/zsh', ['-lic', 'printf "__NTRCMD__"; whence -p -- "$1"', 'zsh', cmd], { timeout: 8000 }, (_e, out) => {
+    const s = String(out || '');
+    const i = s.indexOf('__NTRCMD__');
+    resolve(i >= 0 && s.slice(i + 10).trim().startsWith('/'));
+  });
+});
+// 参数：{ agents: [{ ref, label, argv, basedOn }], defaultAgent: ref | 'claude' | 'codex' | null }。
+// ref 是已有自定义 agent 的 id（改名不换 id，已开的会话续接时还能认出它）或新条目的临时标记。
+ipcMain.handle('agents-save', async (_e, p) => {
+  const input = Array.isArray(p?.agents) ? p.agents : [];
+  const existing = new Set((Array.isArray(loadSettings().agents) ? loadSettings().agents : []).map((a) => a && a.id).filter(Boolean));
+  const rows = [];
+  for (const a of input) {
+    const label = String(a?.label ?? '').trim();
+    if (!label) return { ok: false, error: t().agBadLabel };
+    const argv = Array.isArray(a.argv) ? a.argv.map(String) : [];
+    if (!argv.length || !argv[0].trim()) return { ok: false, error: t().agBadArgv(label) };
+    if (!['claude', 'codex', 'none'].includes(a.basedOn)) return { ok: false, error: t().agBadBase(label) };
+    rows.push({ ref: String(a.ref ?? ''), label, argv, basedOn: a.basedOn });
+  }
+  // 先让已有条目认领自己的 id，再给新条目按名称生成（重名加 -2、-3…；撞内置名拒绝）
+  const used = new Set(BUILTIN_AGENT_IDS);
+  for (const r of rows) if (existing.has(r.ref) && !used.has(r.ref)) { r.id = r.ref; used.add(r.id); }
+  for (const r of rows) {
+    if (r.id) continue;
+    const base = agentSlug(r.label);
+    if (BUILTIN_AGENT_IDS.includes(base)) return { ok: false, error: t().agReserved(r.label) };
+    let id = base;
+    for (let n = 2; used.has(id); n++) id = `${base}-${n}`;
+    r.id = id; used.add(id);
+  }
+  const out = rows.map((r) => ({ id: r.id, label: r.label, argv: r.argv, basedOn: r.basedOn }));
+  const refToId = new Map([...BUILTIN_AGENT_IDS.map((id) => [id, id]), ...rows.map((r) => [r.ref, r.id])]);
+  const defaultAgent = p?.defaultAgent == null ? undefined : refToId.get(String(p.defaultAgent));
+  saveSettings({ agents: out, defaultAgent });
+  trace({ ev: 'agents-set', n: out.length });
+  const cmds = [...new Set(out.map((a) => a.argv[0]))];
+  const found = new Map(await Promise.all(cmds.map(async (c) => [c, await findExecutable(c)])));
+  return { ok: true, agents: out, defaultAgent: defaultAgent ?? null, missing: out.filter((a) => !found.get(a.argv[0])).map((a) => ({ id: a.id, label: a.label, cmd: a.argv[0] })) };
+});
+
 // ---- 一键升级（只在打包版：源码运行时 execPath 是 node_modules 里的 Electron，不能替换） ----
 // 运行中的 .app：<X>.app/Contents/MacOS/<可执行文件>
 const APP_PATH = path.resolve(process.execPath, '..', '..', '..');
@@ -513,6 +584,7 @@ function refreshTray() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: t().trayShow(prettyKey(HOTKEY)), click: () => void show() },
     { label: t().trayHotkey, click: openHotkeyWindow },
+    { label: t().trayAgents, click: openAgentsWindow },
     voiceItem(),
     { label: t().trayWake, click: openWakeWindow },
     { label: t().traySkin(t().skins[skin()]), click: () => void pickSkin() },

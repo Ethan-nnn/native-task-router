@@ -103,6 +103,21 @@ The CLI can do the same: `npm run ntr -- open "<sentence>"` delivers for real, `
 
 New sessions go to `~/ntr-tasks/<short name>-<number>`; set `NTR_TASKS_DIR` to use another folder.
 
+### Custom agents
+
+Put your own launch command on top of claude/codex (for example a wrapper script that sets an environment or an account) and pick it as the destination when starting a task. Open the tray menu "Agent settings…" to add one.
+
+- **Fields**: name; launch command (replaces the leading `claude`/`codex` binary, arguments are appended as usual); base `claude` / `codex` / none; default (preselected for new tasks).
+- **Rules**: the command must be an executable or a script, shell aliases are not expanded. With base none the command only starts new sessions and cannot resume. A session started with an agent keeps using that same agent when you continue it; if the agent was deleted it falls back to the native command.
+- Stored in `~/.ntr/settings.json`:
+
+```json
+{ "agents": [{ "id": "lane-a", "label": "Lane A", "argv": ["mytool", "lane-a"], "basedOn": "claude" }],
+  "defaultAgent": "lane-a" }
+```
+
+CLI: `npm run ntr -- agents --json` lists the available agents, and `npm run ntr -- open "<sentence>" --new claude --agent lane-a` starts a session with one (`--agent` also works with `--pick` when the agent has the same base as the session).
+
 ## Voice wake (experimental)
 
 Turn on **Voice wake** in the menu bar, then say **"小卡拉米"** (xiǎo kǎ lā mǐ; change it under **Change wake word…**, any 3–6 Chinese characters) and your task, in one breath or after the chime. Waking opens the same input box as the hotkey, and your words appear in it as you speak. When you stop, it sends after a 3-second countdown: press any key to stop the countdown and edit, or Esc to cancel. The result is shown in the box and read back to you; when routing is unsure, the options are listed in the box as usual. If the box already holds an unsent message, the spoken text is added after it and nothing is sent automatically.

@@ -1,0 +1,181 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title></title>
+<style>
+  body { margin: 0; padding: 22px 24px; font: 14px -apple-system, "PingFang SC", sans-serif; color: #222; background: #f6f6f7; }
+  @media (prefers-color-scheme: dark) {
+    body { color: #eee; background: #2a2a2d; }
+    #list li, #form { background: #1e1e20; border-color: #444; }
+    input[type=text], select { background: #2a2a2d; border-color: #555; }
+    .badge { background: #3a3a3e; color: #bbb; }
+    #msg .warn { color: #e0b341; }
+    #foot { background: #2a2a2d; }
+  }
+  h1 { font-size: 15px; margin: 0 0 6px; font-weight: 600; }
+  .note { margin: 0 0 12px; font-size: 12.5px; color: #777; }
+  #list { list-style: none; margin: 0; padding: 0; }
+  #list li { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid #ddd; border-radius: 8px; background: #fff; }
+  #list li + li { margin-top: 6px; }
+  #list li .main { flex: 1; min-width: 0; }
+  #list li .name { font-weight: 600; display: flex; align-items: center; gap: 6px; min-width: 0; }
+  #list li .name span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #list li .cmd { margin-top: 2px; font: 12px ui-monospace, "SF Mono", Menlo, monospace; color: #888; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #list li label.dflt { flex: none; display: flex; align-items: center; gap: 4px; font-size: 12px; color: #777; }
+  .badge { flex: none; font-size: 11px; font-weight: 400; line-height: 16px; padding: 0 6px; border-radius: 4px; background: #ececee; color: #666; }
+  .acts { flex: none; display: flex; gap: 6px; }
+  #form { margin-top: 10px; padding: 12px; border: 1px solid #ddd; border-radius: 8px; background: #fff; }
+  #form[hidden] { display: none; }
+  #form .f { display: grid; grid-template-columns: 72px 1fr; align-items: center; gap: 8px; }
+  #form .f + .f { margin-top: 8px; }
+  input[type=text], select { box-sizing: border-box; width: 100%; font: inherit; padding: 5px 8px; border: 1px solid #bbb; border-radius: 6px; background: #fff; color: inherit; outline: none; }
+  input[type=text]:focus, select:focus { border-color: #3a5bd9; }
+  #cmd { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; }
+  #msg { min-height: 20px; margin-top: 10px; font-size: 13px; color: #777; }
+  #msg .err { color: #d33; } #msg .ok { color: #2a8a3a; } #msg .warn { color: #a87900; }
+  .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+  /* 条目多、编辑表单展开时页面会滚动：提示与保存按钮固定在窗口底部 */
+  #foot { position: sticky; bottom: 0; margin: 0 -24px -22px; padding: 2px 24px 14px; background: #f6f6f7; }
+  .row.left { justify-content: space-between; }
+  button { font: inherit; padding: 5px 14px; border-radius: 6px; border: 1px solid #aaa; background: transparent; color: inherit; }
+  button.small { padding: 2px 10px; font-size: 12.5px; }
+  button.primary { background: #3a5bd9; border-color: #3a5bd9; color: #fff; }
+  button:disabled { opacity: .45; }
+</style>
+<h1 id="h"></h1>
+<p class="note" id="note"></p>
+<ul id="list"></ul>
+<div class="row left"><button id="add" class="small"></button><span></span></div>
+<div id="form" hidden>
+  <div class="f"><span id="lName"></span><input type="text" id="name" spellcheck="false"></div>
+  <div class="f"><span id="lCmd"></span><input type="text" id="cmd" spellcheck="false" autocomplete="off"></div>
+  <div class="f"><span id="lBase"></span><select id="base"><option value="claude"></option><option value="codex"></option><option value="none"></option></select></div>
+  <div class="row"><button id="fCancel" class="small"></button><button id="fOk" class="small primary"></button></div>
+</div>
+<div id="foot">
+  <div id="msg"></div>
+  <div class="row"><button id="close"></button><button id="save" class="primary" disabled></button></div>
+</div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const list = $('list'), form = $('form'), msg = $('msg'), save = $('save'), add = $('add');
+  const I18N = {
+    zh: { title: 'Agent 设置', h: 'Agent 设置', close: '关闭', save: '保存', add: '+ 添加 agent', edit: '编辑', del: '删除', builtin: '内置',
+      note: '命令必须是可执行文件或脚本，shell alias 不会被展开。新建会话时用它代替 claude / codex 启动，参数照常接在后面。',
+      name: '名称', cmd: '启动命令', base: '基座', bases: { claude: 'claude', codex: 'codex', none: '无基座（只能新建，不能续接）' },
+      basedOn: (b) => (b === 'none' ? '无基座' : `${b} 基座`), dflt: '默认', ok: '确定', cancel: '取消', addTitle: '添加', editTitle: '更新',
+      needName: '名称不能为空', needCmd: '启动命令不能为空', badQuote: '启动命令里的引号没有配对', loadFailed: '读不到当前的 agent 配置，为免覆盖已有配置，暂不能保存',
+      dirty: '有未保存的修改', saved: '已保存，下次唤起入口生效', missing: (c, l) => `找不到命令 ${c}（${l}）：已保存，但启动会失败。检查拼写，或改成完整路径` },
+    en: { title: 'Agent settings', h: 'Agent settings', close: 'Close', save: 'Save', add: '+ Add agent', edit: 'Edit', del: 'Delete', builtin: 'built-in',
+      note: 'The command must be an executable file or script; shell aliases are not expanded. New sessions start with it instead of claude / codex, with the usual arguments appended.',
+      name: 'Name', cmd: 'Command', base: 'Based on', bases: { claude: 'claude', codex: 'codex', none: 'None (new sessions only, cannot resume)' },
+      basedOn: (b) => (b === 'none' ? 'no base' : `based on ${b}`), dflt: 'Default', ok: 'OK', cancel: 'Cancel', addTitle: 'Add', editTitle: 'Update',
+      needName: 'Name is empty', needCmd: 'Command is empty', badQuote: 'Unbalanced quote in the command', loadFailed: "Couldn't read the current agents. Saving is disabled so nothing gets overwritten.",
+      dirty: 'Unsaved changes', saved: 'Saved. Takes effect the next time you open the input box.', missing: (c, l) => `Command ${c} (${l}) not found. Saved, but it will fail to start. Check the spelling or use a full path.` },
+  };
+  let S = I18N.zh;
+  // builtins：内置 claude / codex（只读）；customs：[{ ref, label, argv, basedOn }]，ref 是已有 id 或新条目的临时标记
+  let builtins = [], customs = [], dflt = null, editing = null, loaded = false, newN = 0;
+  const say = (lines) => { msg.textContent = ''; for (const [t, cls] of lines) { const d = document.createElement('div'); d.textContent = t; if (cls) d.className = cls; msg.appendChild(d); } };
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+  // 按 shell 规则拆词（单引号原样、双引号内只认 \" \\ \$ \`、引号外反斜杠转义下一个字符）；不做变量、~ 与 glob 展开。引号不配对返回 null
+  function splitWords(s) {
+    const out = []; let cur = '', has = false, q = null;
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      if (q === "'") { if (c === "'") q = null; else cur += c; continue; }
+      if (q === '"') { if (c === '"') q = null; else if (c === '\\' && '"\\$`'.includes(s[i + 1] || '')) cur += s[++i]; else cur += c; continue; }
+      if (c === "'" || c === '"') { q = c; has = true; continue; }
+      if (c === '\\' && i + 1 < s.length) { cur += s[++i]; has = true; continue; }
+      if (/\s/.test(c)) { if (has) { out.push(cur); cur = ''; has = false; } continue; }
+      cur += c; has = true;
+    }
+    if (q) return null;
+    if (has) out.push(cur);
+    return out;
+  }
+  const quoteWord = (w) => (w && !/[\s'"\\$`]/.test(w) ? w : !w.includes("'") ? `'${w}'` : `"${w.replace(/["\\$`]/g, '\\$&')}"`);
+  const joinWords = (argv) => argv.map(quoteWord).join(' ');
+
+  function agentRow(a, ro) {
+    const li = el('li');
+    const lab = el('label', 'dflt'), radio = el('input');
+    radio.type = 'radio'; radio.name = 'dflt'; radio.checked = dflt === a.ref;
+    // 单选但可取消：再点一次已选中的就变成没有默认
+    radio.addEventListener('click', () => { dflt = dflt === a.ref ? null : a.ref; changed(); });
+    lab.append(radio, S.dflt);
+    const main = el('div', 'main'), name = el('div', 'name');
+    name.append(el('span', null, a.label), el('span', 'badge', ro ? S.builtin : S.basedOn(a.basedOn)));
+    main.append(name, el('div', 'cmd', joinWords(a.argv)));
+    li.append(lab, main);
+    if (!ro) {
+      const acts = el('div', 'acts'), e = el('button', 'small', S.edit), d = el('button', 'small', S.del);
+      e.addEventListener('click', () => openForm(a));
+      d.addEventListener('click', () => { customs = customs.filter((x) => x !== a); if (dflt === a.ref) dflt = null; if (editing === a) closeForm(); changed(); });
+      acts.append(e, d); li.appendChild(acts);
+    }
+    return li;
+  }
+  function render() {
+    list.textContent = '';
+    for (const a of builtins) list.appendChild(agentRow(a, true));
+    for (const a of customs) list.appendChild(agentRow(a, false));
+  }
+  let dirty = false;
+  const changed = () => { dirty = true; save.disabled = !loaded; render(); say([[S.dirty]]); };
+
+  function openForm(a) {
+    editing = a || 'new';
+    $('name').value = a ? a.label : ''; $('cmd').value = a ? joinWords(a.argv) : ''; $('base').value = a ? a.basedOn : 'claude';
+    $('fOk').textContent = a ? S.editTitle : S.addTitle;
+    form.hidden = false; $('name').focus();
+  }
+  const closeForm = () => { editing = null; form.hidden = true; };
+  function submitForm() {
+    const label = $('name').value.trim(), argv = splitWords($('cmd').value);
+    if (!label) return say([[S.needName, 'err']]);
+    if (argv === null) return say([[S.badQuote, 'err']]);
+    if (!argv.length || !argv[0].trim()) return say([[S.needCmd, 'err']]);
+    const v = { label, argv, basedOn: $('base').value };
+    if (editing === 'new') customs.push({ ref: `:new:${++newN}`, ...v }); else Object.assign(editing, v);
+    closeForm(); changed();
+  }
+
+  async function doSave() {
+    if (save.disabled) return;
+    save.disabled = true;
+    const r = await window.ntr.saveAgents({ agents: customs.map(({ ref, label, argv, basedOn }) => ({ ref, label, argv, basedOn })), defaultAgent: dflt });
+    if (!r || !r.ok) { save.disabled = false; return say([[(r && r.error) || 'error', 'err']]); }
+    customs = r.agents.map((a) => ({ ref: a.id, label: a.label, argv: a.argv, basedOn: a.basedOn }));
+    dflt = r.defaultAgent; dirty = false; render();
+    say([[S.saved, 'ok'], ...r.missing.map((m) => [S.missing(m.cmd, m.label), 'warn'])]);
+  }
+
+  Promise.all([window.ntr.lang(), window.ntr.agents()]).then(([lang, r]) => {
+    S = I18N[lang] || I18N.zh;
+    document.title = S.title; $('h').textContent = S.h; $('note').textContent = S.note;
+    $('close').textContent = S.close; save.textContent = S.save; add.textContent = S.add;
+    $('lName').textContent = S.name; $('lCmd').textContent = S.cmd; $('lBase').textContent = S.base;
+    for (const o of $('base').options) o.textContent = S.bases[o.value];
+    $('fCancel').textContent = S.cancel;
+    const all = (r && r.agents) || [];
+    loaded = all.length > 0;
+    builtins = (loaded ? all.slice(0, 2) : ['claude', 'codex'].map((p) => ({ id: p, label: p, argv: [p], basedOn: p }))).map((a) => ({ ref: a.id, ...a }));
+    customs = all.slice(2).map((a) => ({ ref: a.id, label: a.label, argv: a.argv, basedOn: a.basedOn }));
+    dflt = (r && r.defaultAgent) || null;
+    add.disabled = !loaded;
+    render();
+    if (!loaded) say([[S.loadFailed, 'err']]);
+  });
+  add.addEventListener('click', () => openForm(null));
+  $('fOk').addEventListener('click', submitForm);
+  $('fCancel').addEventListener('click', () => { closeForm(); say(dirty ? [[S.dirty]] : []); });
+  save.addEventListener('click', doSave);
+  $('close').addEventListener('click', () => window.close());
+  for (const id of ['name', 'cmd']) $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) submitForm(); });
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.isComposing) return;
+    if (!form.hidden) closeForm(); else window.close();
+  });
+</script>
