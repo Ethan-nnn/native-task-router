@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import type { LiveState, ProviderId, SessionCard } from '../types.ts';
+import type { LiveState, ProviderId, SessionCard, TranscriptMessage } from '../types.ts';
 import { stripRoutingNote } from '../routing-note.ts';
 
 export const FIELD_LIMIT = 800;
@@ -134,6 +134,74 @@ export class CardBuilder {
       updatedAt: this.updatedAt ?? started,
       turns: this.turns,
     };
+  }
+}
+
+export const TRANSCRIPT_TEXT_LIMIT = 6000;
+
+/** 转录单条上限：超出时按码点保留末尾 6000 个、开头加 …（一轮里最后的结论比开头的过程重要），不劈开代理对。 */
+function clipTranscript(text: string): string {
+  const chars = Array.from(text);
+  return chars.length <= TRANSCRIPT_TEXT_LIMIT ? text : `…${chars.slice(-TRANSCRIPT_TEXT_LIMIT).join('')}`;
+}
+
+export const IMAGE_PLACEHOLDER = '[图片]';
+export type UserBlock = { text: string } | { image: true };
+const CROSS_SESSION = /^Another Claude session[^\n]*\n\s*<([\w-]+)(?:\s[^>]*)?>\n?([\s\S]*?)\n?<\/\1>\s*$/;
+
+/** 跨 session 转来的消息（"Another Claude session sent a message:" + 标签包裹）拆成可读正文；其余原样。 */
+function unwrapCrossSession(text: string): string {
+  const m = text.match(CROSS_SESSION);
+  return m ? `[来自另一个会话]\n${m[2]!.trim()}` : text;
+}
+
+/**
+ * 转录里一条用户消息的文本（只给转录用；卡片的人话判定不变）。blocks 按原顺序给出文本块与图片块。
+ * 原生把粘贴的图片在文本里写成 "[Image #N]"，统一换成 [图片] 再经 humanText 去壳——否则以它开头的整条人话
+ * 会被 humanText 的 "[Image" 前缀规则当成注入丢掉。文本里已有图片占位时，图片块不再重复占位。
+ * 跨 session 转来的消息同理先拆包（humanText 会把 "Another Claude session" 开头的整条丢掉）。
+ */
+export function transcriptUserText(blocks: UserBlock[]): string {
+  const items = blocks.flatMap((b) => {
+    if ('image' in b) return [null];
+    const text = humanText(unwrapCrossSession(b.text).replace(/\[Image #\d+\]/g, IMAGE_PLACEHOLDER));
+    return text ? [text] : [];
+  });
+  const inline = items.some((t) => t?.includes(IMAGE_PLACEHOLDER));
+  return items
+    .filter((t) => t !== null || !inline)
+    .map((t) => t ?? IMAGE_PLACEHOLDER)
+    .join('\n');
+}
+
+/**
+ * 逐条累加出转录：一条人话是一条 user；同一轮（这条人话之后、下一条人话之前）助手的所有文本块
+ * 用空行拼成一条 assistant。纯工具调用的回合不产生消息。哪些条目算人话由各 provider 判定后喂入。
+ */
+export class TranscriptBuilder {
+  private messages: TranscriptMessage[] = [];
+  private pending: { at: string | null; parts: string[] } | null = null;
+
+  /** text 须已经过 humanText()（其中已脱敏，不重复脱敏：redact 不幂等）；空串不产生消息 */
+  user(text: string, at: string | null): void {
+    if (!text) return;
+    this.flush();
+    this.messages.push({ role: 'user', text: clipTranscript(text), at });
+  }
+  reply(blocks: string[], at: string | null): void {
+    const parts = blocks.map((b) => b.trim()).filter(Boolean);
+    if (parts.length === 0) return;
+    this.pending ??= { at, parts: [] };
+    this.pending.parts.push(...parts);
+  }
+  build(): TranscriptMessage[] {
+    this.flush();
+    return this.messages;
+  }
+  private flush(): void {
+    if (!this.pending) return;
+    this.messages.push({ role: 'assistant', text: clipTranscript(redact(this.pending.parts.join('\n\n'))), at: this.pending.at });
+    this.pending = null;
   }
 }
 

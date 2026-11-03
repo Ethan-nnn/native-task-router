@@ -1,7 +1,7 @@
 // ntr CLI：`node src/layers/cli.ts open "<一句话>" [--json] [--pick claude:<id> [--answer 1-9]] [--new claude|codex] [--agent <id>] [--focused-tty /dev/ttysN]`
 // --agent：用 settings.json 里配置的 agent 命令启动/续接（见 agents.ts）；`agents --json` 列出可用 agent。
 // 目标停在审批/选择框时：--answer N 替人选第 N 项再送达正文（正文可空，等于只答题）；不带 --answer 返回 awaiting-approval。
-// 另有 `sessions`（卡片摘要）、`live`（存活映射）。入口窗口（entry/main.cjs）以子进程调用 `open --json`。
+// 另有 `sessions`（卡片摘要）、`live`（存活映射）、`transcript <provider>:<id>`（某会话的完整对话，手机端看回复用）。入口窗口（entry/main.cjs）以子进程调用 `open --json`。
 // 终端：iTerm 与 Terminal 都支持；新开会话去哪个见 surfaces/multi.ts 的 pickTarget（NTR_TERMINAL=iterm|terminal 可指定）。
 // 测试隔离：--window-id N（或 NTR_WINDOW_ID）把新 tab 开进指定 iTerm 窗口。
 import { claude } from './providers/claude.ts';
@@ -151,8 +151,39 @@ async function main(): Promise<number> {
     for (const l of live) console.log(JSON.stringify({ ...l, viewId: views.find((v) => v.tty && v.tty === l.tty)?.viewId ?? null }));
     return 0;
   }
+  if (cmd === 'transcript') {
+    // 某个会话的完整对话（只读、不落盘）。--json 时 stdout 只有一行 JSON；失败也输出 {"error":…} 并退出 1。
+    const json = args.includes('--json');
+    if (json) args.splice(args.indexOf('--json'), 1);
+    const fail = (error: string, detail = error) => {
+      if (json) console.log(JSON.stringify({ error }));
+      else console.error(detail);
+      return 1;
+    };
+    const limitRaw = flag(args, '--limit');
+    const limit = limitRaw === undefined ? 80 : Number(limitRaw);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 400) return fail('bad-limit', '--limit 取值: 1–400');
+    const [p, ...rest] = (args[0] ?? '').split(':');
+    const provider = providers.find((x) => x.id === p);
+    if (!provider || rest.length === 0 || !rest.join(':')) return fail('bad-target', '用法: ntr transcript claude:<id>|codex:<id> [--json] [--limit N]');
+    let t;
+    try {
+      t = await provider.transcript(rest.join(':'));
+    } catch (e) {
+      return fail('read-failed', `读取会话失败: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    if (!t) return fail('not-found', '找不到该会话');
+    const messages = t.messages.slice(-limit);
+    if (json) {
+      console.log(JSON.stringify({ provider: t.provider, sessionId: t.sessionId, cwd: t.cwd, title: t.title, total: t.messages.length, truncated: messages.length < t.messages.length, messages }));
+    } else {
+      console.log(`${t.provider} · ${t.title ?? t.sessionId} · ${t.cwd}（共 ${t.messages.length} 条，显示最后 ${messages.length} 条）`);
+      for (const m of messages) console.log(`\n[${m.role === 'user' ? '我' : '助手'}${m.at ? ` ${m.at}` : ''}]\n${m.text}`);
+    }
+    return 0;
+  }
   if (cmd !== 'open') {
-    console.error('用法: ntr open "<一句话>" [--json] [--pick claude:<id> [--answer 1-9]] [--new claude|codex [--cwd <目录>]] [--agent <id>] [--focused-tty /dev/ttysN] | route "<一句话>"（只判断不送达） | sessions | live | history | tasks | agents [--json]');
+    console.error('用法: ntr open "<一句话>" [--json] [--pick claude:<id> [--answer 1-9]] [--new claude|codex [--cwd <目录>]] [--agent <id>] [--focused-tty /dev/ttysN] | route "<一句话>"（只判断不送达） | sessions | live | history | tasks | agents [--json] | transcript claude:<id>|codex:<id> [--json] [--limit 1-400]');
     return 2;
   }
 
