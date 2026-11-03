@@ -122,6 +122,20 @@ export interface RouteOption {
   probability: number | null;
 }
 
+/** 会话卡片的出站精简版（open --json 附带给入口展示）：只带列表需要的字段。 */
+export interface SessionBrief {
+  provider: ProviderId;
+  sessionId: string;
+  title: string | null;
+  /** 工作目录末段（项目名） */
+  project: string;
+  cwd: string;
+  /** 最近一条用户输入（≤80 字符），标题缺失时的展示兜底 */
+  last: string | null;
+  reply: string | null;
+  updatedAt: string;
+}
+
 /**
  * 自动送达的方式。direct：写进/续接原会话；fork：从原会话分叉出新会话再送达，原会话不被改动，
  * 正文前加路由说明让 Agent 自查（中间置信档，送错也不污染原会话的原生历史）。缺省视为 direct。
@@ -196,8 +210,8 @@ export type OpenOutcome = { agent?: string } & (
       reason?: string;
       /** Router 认为最可能是"新建"时的建议去处；入口据此把"新建"作为预选项（回车即新建） */
       suggestNew?: { provider: ProviderId; cwd: string | null; agent?: string } | null;
-      /** Router 按相关度排好的全部候选（含各项目内的"新建"及其目录）；入口按此顺序列出，缺省时退回 options + suggestNew。新建项带上会用的 agent */
-      ranked?: Array<{ kind: 'session'; provider: ProviderId; sessionId: string } | { kind: 'new'; provider: ProviderId; cwd: string | null; agent?: string }>;
+      /** Router 按相关度排好的全部候选（含各项目内的"新建"及其目录）；入口按此顺序列出，缺省时退回 options + suggestNew。新建项带上会用的 agent；会话项带卡片（手机端显示标题/项目） */
+      ranked?: Array<{ kind: 'session'; provider: ProviderId; sessionId: string; card?: SessionBrief | null } | { kind: 'new'; provider: ProviderId; cwd: string | null; agent?: string }>;
     }
   | { action: 'failed'; why: string }
 );
