@@ -4,6 +4,7 @@
 // 另有 `sessions`（卡片摘要）、`live`（存活映射）、`transcript <provider>:<id>`（某会话的完整对话，手机端看回复用）。入口窗口（entry/main.cjs）以子进程调用 `open --json`。
 // 终端：iTerm 与 Terminal 都支持；新开会话去哪个见 surfaces/multi.ts 的 pickTarget（NTR_TERMINAL=iterm|terminal 可指定）。
 // 测试隔离：--window-id N（或 NTR_WINDOW_ID）把新 tab 开进指定 iTerm 窗口。
+import { answerStartup } from './startup-choice.ts';
 import { claude } from './providers/claude.ts';
 import { codex } from './providers/codex.ts';
 import { codexQueue } from './providers/codex-queue.ts';
@@ -63,6 +64,14 @@ async function main(): Promise<number> {
   // `--` 之后全是正文，不再解析选项（正文可能以 -- 开头）
   const dd = args.indexOf('--');
   const literal = dd >= 0 ? args.splice(dd).slice(1) : null;
+  if (cmd === 'answer-startup') {
+    const viewId = flag(args, '--view') ?? '';
+    const fingerprint = flag(args, '--fingerprint') ?? '';
+    const choice = Number(flag(args, '--choice'));
+    const outcome = await answerStartup(terminals(), entryLogPath(), viewId, fingerprint, choice);
+    console.log(JSON.stringify(outcome));
+    return outcome.action === 'failed' ? 1 : 0;
+  }
   if (cmd === 'sessions') {
     const cards = (await Promise.all(providers.map((p) => p.listSessions()))).flat().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     for (const c of cards.slice(0, Number(flag(args, '--limit') ?? 30))) console.log(JSON.stringify(brief(c)));
@@ -128,14 +137,14 @@ async function main(): Promise<number> {
         }),
       )
     ).flat();
-    const startup = await startupWaits(surface, entryLogPath(), views.filter((v) => !running.some((r) => r.viewId === v.viewId)));
+    const startup = (await startupWaits(surface, entryLogPath(), views)).filter((s) => s.startupChoice || !running.some((r) => r.viewId === s.viewId));
     const open = new Set(running.map((r) => `${r.provider}:${r.sessionId}`));
     const recent = cards
       .filter((c) => !open.has(`${c.provider}:${c.sessionId}`))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .slice(0, Number(flag(args, '--limit') ?? 60))
       .map((c) => ({ provider: c.provider, sessionId: c.sessionId, card: brief(c) }));
-    console.log(JSON.stringify({ running: [...running, ...startup], recent }));
+    console.log(JSON.stringify({ running: [...running.filter((r) => !startup.some((s) => s.viewId === r.viewId)), ...startup], recent }));
     return 0;
   }
   if (cmd === 'agents') {

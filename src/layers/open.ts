@@ -16,6 +16,7 @@
 //      （默认 agent 同基座时仍用默认）> 默认 agent > 路由选的基座，agent 的 basedOn 覆盖路由选的 Provider；
 //      续接/分叉/直写 = 与会话同基座的显式 agent > 会话记录的 agent（仍在配置里且同基座）> 原生命令。
 import fs from 'node:fs';
+import { startupChoice } from './startup-choice.ts';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -563,6 +564,7 @@ export async function startupWaits(surface: OpenSurface, logPath: string, views:
     const o = opened.get(view.viewId);
     if (!o) return [];
     const prompt = await startupPrompt(surface, view);
-    return prompt ? [{ provider: o.provider, sessionId: null, viewId: view.viewId, viewTitle: view.title, state: 'waiting', nativeWaiting: true, prompt, card: null }] : [];
+    const choice = await startupChoice(surface, logPath, view);
+    return prompt ? [{ provider: o.provider, sessionId: null, viewId: view.viewId, viewTitle: view.title, state: 'waiting', nativeWaiting: true, prompt, startupChoice: choice, card: null }] : [];
   }))).flat();
 }

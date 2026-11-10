@@ -17,7 +17,7 @@
     "agents:contracts": "node scripts/layers-agents.contracts.mjs",
     "transcript:contracts": "node scripts/transcript.contracts.mjs",
     "iterm:contracts": "node scripts/layers-iterm.contracts.mjs",
-    "open:contracts": "node scripts/layers-open.contracts.mjs",
+    "open:contracts": "node scripts/layers-open.contracts.mjs && node scripts/startup-choice.contracts.mjs",
     "terminal:contracts": "node scripts/layers-terminal.contracts.mjs",
     "terminal:live": "node scripts/layers-terminal.live.mjs",
     "router:contracts": "node scripts/route-eval/contracts-router-v2.mjs && node scripts/route-eval/contracts-router-v3.mjs",
