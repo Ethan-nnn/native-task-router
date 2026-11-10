@@ -13,6 +13,7 @@
 //      原会话正在某个进程里跑也照样分叉（分叉是新 id，不违反"同一会话不二开"）。分叉档续接的正文前加路由说明；
 //      路由自动新建（带置信度的 new，不论档位）加"自动新建在项目 X"的说明（routing-note.ts）；人工 pick / forceNew 与 direct 档续接不加。
 import fs from 'node:fs';
+import { startupChoice } from './startup-choice.ts';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -510,6 +511,7 @@ export async function startupWaits(surface: OpenSurface, logPath: string, views:
     const o = opened.get(view.viewId);
     if (!o) return [];
     const prompt = await startupPrompt(surface, view);
-    return prompt ? [{ provider: o.provider, sessionId: null, viewId: view.viewId, viewTitle: view.title, state: 'waiting', nativeWaiting: true, prompt, card: null }] : [];
+    const choice = await startupChoice(surface, logPath, view);
+    return prompt ? [{ provider: o.provider, sessionId: null, viewId: view.viewId, viewTitle: view.title, state: 'waiting', nativeWaiting: true, prompt, startupChoice: choice, card: null }] : [];
   }))).flat();
 }

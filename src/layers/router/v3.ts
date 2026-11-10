@@ -238,7 +238,7 @@ export function parseOutputV3(text: string, labeled: LabeledProject[]): ParsedV3
 export function namedProvider(text: string): ProviderId | null {
   if (/codex/i.test(text) && /claude/i.test(text)) return null;
   for (const name of ['codex', 'claude'] as const) {
-    if (new RegExp(`(?:用|让|交给|换成?|开个?|在)\\s*${name}|\\b(?:use|using|with|via|in|ask)\\s+${name}\\b`, 'i').test(text)) return name;
+    if (new RegExp(`(?:用|让|交给|换成?|启动|开个?|在)\\s*${name}|\\b(?:use|using|with|via|in|ask)\\s+${name}\\b`, 'i').test(text)) return name;
   }
   return null;
 }
