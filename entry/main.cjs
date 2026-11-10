@@ -284,6 +284,7 @@ function describe(o) {
   switch (o.action) {
     case 'wrote': return t().wrote(o.provider, label(o)) + (o.answeredOption ? t().apThen(o.answeredOption) : '');
     case 'awaiting-approval': return t().apWaiting(typeof o.prompt?.question === 'string' ? o.prompt.question : '');
+    case 'startup-answered': return LANG === 'zh' ? '已提交你的选择，正在检查终端状态；尚未确认任务开始执行。' : 'Choice submitted; checking terminal status. Task execution is not yet confirmed.';
     case 'answered': return o.option == null ? t().apGone : t().apDone(o.option);
     case 'focused-only': return t().focused(label(o), o.why);
     case 'opened':
