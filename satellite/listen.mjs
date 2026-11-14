@@ -133,7 +133,7 @@ function onAudio(samples) {
 function woke(cost, text) {
   log(`唤醒（差异 ${cost}）`);
   // 唤醒触发记一行到 cache（可删）：下次再误触，看这行就知道是哪句话、差异多少，不用猜
-  try { fs.mkdirSync(path.join(NTR_HOME, 'cache'), { recursive: true }); fs.appendFileSync(path.join(NTR_HOME, 'cache', 'wake-log.jsonl'), JSON.stringify({ t: new Date().toISOString(), cost, text: String(text).slice(0, 80) }) + '\n'); } catch { /* 记不上不影响唤醒 */ }
+  try { if (process.env.NTR_VOICE_DIAGNOSTICS !== '1') { fs.mkdirSync(path.join(NTR_HOME, 'cache'), { recursive: true }); fs.appendFileSync(path.join(NTR_HOME, 'cache', 'wake-log.jsonl'), JSON.stringify({ t: new Date().toISOString(), cost, text: String(text).slice(0, 80) }) + '\n'); } } catch { /* 记不上不影响唤醒 */ }
   if (EVENTS) emit({ ev: 'wake' });
   chime();
   state = 'listen'; waited = 0; uttWake = true;
@@ -244,11 +244,19 @@ if (wavAt > 0) {
   }
   source.on('end', () => process.exit(0));
   let rest = Buffer.alloc(0);
+  let diagnosticChunks = 0, diagnosticSamples = 0, diagnosticPeak = 0;
+  if (process.env.NTR_VOICE_DIAGNOSTICS === '1' && EVENTS) {
+    setInterval(() => {
+      emit({ ev: 'diagnostic', phase: 'worker-input', chunks: diagnosticChunks, samples: diagnosticSamples, peak: diagnosticPeak });
+      diagnosticChunks = diagnosticSamples = diagnosticPeak = 0;
+    }, 2000).unref();
+  }
   source.on('data', (chunk) => {
     const b = rest.length ? Buffer.concat([rest, chunk]) : chunk;
     const n = b.length >> 1;
     const f = new Float32Array(n);
     for (let i = 0; i < n; i++) f[i] = b.readInt16LE(i * 2) / 32768;
+    if (process.env.NTR_VOICE_DIAGNOSTICS === '1' && EVENTS) { diagnosticChunks++; diagnosticSamples += n; for (const x of f) diagnosticPeak = Math.max(diagnosticPeak, Math.abs(x)); }
     rest = b.subarray(n * 2);
     onAudio(f);
   });

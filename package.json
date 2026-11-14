@@ -1,6 +1,6 @@
 {
   "name": "native-task-router",
-  "version": "0.15.4-beta.1",
+  "version": "0.15.4-beta.2",
   "private": true,
   "type": "module",
   "description": "说一句话，路由到你本机正确的 Claude Code / Codex 原生会话，在你自己的 iTerm / Terminal 里续上",
@@ -22,7 +22,7 @@
     "terminal:live": "node scripts/layers-terminal.live.mjs",
     "router:contracts": "node scripts/route-eval/contracts-router-v2.mjs && node scripts/route-eval/contracts-router-v3.mjs",
     "entry:ux": "node scripts/entry-ux.live.mjs",
-    "voice:contracts": "node scripts/voice-wake.contracts.mjs",
+    "voice:contracts": "node scripts/voice-wake.contracts.mjs && node scripts/voice-diagnostics.contracts.mjs",
     "iterm:live": "node scripts/layers-iterm.live.mjs",
     "open:live": "node scripts/layers-open.live.mjs",
     "route-eval:contracts": "node scripts/route-eval/contracts.mjs && node scripts/route-eval/contracts-v2.mjs",

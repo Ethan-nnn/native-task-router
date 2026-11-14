@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('ntr', {
   setWake: (w) => ipcRenderer.invoke('set-wake', w),
   resize: (h) => ipcRenderer.send('resize', h),
   onShow: (cb) => ipcRenderer.on('show', () => cb()),
+  micDiagnosticsEnabled: () => ipcRenderer.invoke('mic-diagnostics-enabled'),
+  micDiagnostic: (data) => ipcRenderer.send('mic-diagnostic', data),
   micData: (buf) => ipcRenderer.send('mic-data', buf),
   micError: (msg) => ipcRenderer.send('mic-error', msg),
   onVoice: (cb) => ipcRenderer.on('voice', (_e, v) => cb(v)),

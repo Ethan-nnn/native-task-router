@@ -188,6 +188,19 @@ const SATELLITE = path.join(__dirname, '..', 'satellite');
 let voice = 'off'; // off | loading（下载模型）| on
 let micWin = null;
 let listener = null;
+const voiceDiagnostics = process.env.NTR_VOICE_DIAGNOSTICS === '1';
+let voiceForwarded = 0;
+const voiceDiagnostic = (data) => {
+  if (!voiceDiagnostics) return;
+  const dir = path.join(NTR_HOME, 'cache');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.appendFileSync(path.join(dir, 'voice-diagnostic.jsonl'), JSON.stringify({ t: Date.now(), ...data }) + '\n', { mode: 0o600 });
+};
+ipcMain.handle('mic-diagnostics-enabled', () => voiceDiagnostics);
+ipcMain.on('mic-diagnostic', (event, data) => {
+  if (event.sender !== micWin?.webContents || !voiceDiagnostics) return;
+  voiceDiagnostic({ phase: 'capture', context: data.context, track: data.track, muted: data.muted, enabled: data.enabled, rate: data.rate, chunks: data.chunks, samples: data.samples, peak: data.peak, rms: data.rms, error: data.error, forwardedBytes: voiceForwarded });
+});
 // 唤醒词：3～6 个汉字（与 satellite/wake.mjs 的 validWakeWord 同一规则）
 const DEFAULT_WAKE_WORD = '小卡拉米';
 const validWakeWord = (w) => /^[一-龥]{3,6}$/.test(w);
@@ -218,13 +231,15 @@ async function startVoice() {
   ]);
   if (voice !== 'loading') return; // 下载途中被关掉
   if (err) return voiceFailed(err);
+  voiceForwarded = 0;
   const child = listener = spawn(process.execPath, [path.join(SATELLITE, 'listen.mjs'), '--stdin', '--events'], { env: { ...childEnv(), NTR_WAKE_WORD: wakeWord(), NTR_HOTWORDS: projects.join('\n') }, stdio: ['pipe', 'pipe', 'pipe'] });
   // 改唤醒词会换一个子进程：旧进程退出前的事件和退出本身都不再算数
-  require('node:readline').createInterface({ input: child.stdout }).on('line', (l) => { if (listener !== child) return; try { voiceEvent(JSON.parse(l)); } catch { /* 不是事件行 */ } });
+  require('node:readline').createInterface({ input: child.stdout }).on('line', (l) => { if (listener !== child) return; try { const e = JSON.parse(l); if (e.ev === 'diagnostic') { const { ev, ...data } = e; voiceDiagnostic(data); } else voiceEvent(e); } catch { /* 不是事件行 */ } });
   let stderr = '';
   child.stderr.on('data', (b) => { stderr = (stderr + b).slice(-2000); });
-  child.stdin.on('error', () => { /* 子进程退出时还在写 */ });
-  child.on('exit', (code) => { trace({ ev: 'voice-listener-exit', code }); if (listener === child && voice === 'on') voiceFailed(stderr || `listen.mjs exit ${code}`); });
+  child.stdin.on('error', (e) => { voiceDiagnostic({ phase: 'forward-error', code: e.code }); });
+  child.on('error', (e) => voiceDiagnostic({ phase: 'worker-error', code: e.code }));
+  child.on('exit', (code) => { trace({ ev: 'voice-listener-exit', code }); voiceDiagnostic({ phase: 'worker-exit', code }); if (listener === child && voice === 'on') voiceFailed(stderr || `listen.mjs exit ${code}`); });
   micWin = new BrowserWindow({ show: false, webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, backgroundThrottling: false } });
   micWin.loadFile(path.join(__dirname, 'mic.html'));
   voice = 'on';
@@ -251,7 +266,7 @@ function voiceFailed(why) {
   saveSettings({ voiceWake: false });
   void dialog.showMessageBox({ type: 'error', message: t().voiceFailed, detail: String(why).slice(0, 600) });
 }
-ipcMain.on('mic-data', (_e, buf) => { if (listener?.stdin.writable) listener.stdin.write(Buffer.from(buf)); });
+ipcMain.on('mic-data', (_e, buf) => { if (listener?.stdin.writable) { const b = Buffer.from(buf); listener.stdin.write(b); voiceForwarded += b.length; } });
 ipcMain.on('mic-error', (_e, msg) => voiceFailed(msg));
 const voiceItem = () => ({
   label: voice === 'loading' ? t().trayVoiceLoading : t().trayVoice(wakeWord()), type: 'checkbox', checked: voice !== 'off',
