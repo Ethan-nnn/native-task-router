@@ -5,10 +5,12 @@
 // 两者都不是公证：下载后首次打开仍需在"系统设置 → 隐私与安全性"里点"仍要打开"。
 const { execFileSync } = require('node:child_process');
 const path = require('node:path');
+const { verifyVoiceRuntime } = require('./verify-voice.cjs');
 const IDENTITY = process.env.NTR_SIGN_IDENTITY || 'Native Task Router Self-Signed';
 exports.default = async function (context) {
   if (context.electronPlatformName !== 'darwin') return;
   const app = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
+  verifyVoiceRuntime(app);
   let identities = '';
   try { identities = execFileSync('security', ['find-identity', '-v', '-p', 'codesigning'], { encoding: 'utf8' }); } catch { /* 没有钥匙串工具时按 ad-hoc */ }
   const sign = identities.includes(`"${IDENTITY}"`) ? IDENTITY : '-';
