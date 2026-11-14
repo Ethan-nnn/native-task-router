@@ -690,4 +690,6 @@ function controlFromStdin() {
   });
 }
 app.on('window-all-closed', () => { /* 常驻：没有窗口也不退出 */ });
+// Intentional shutdown must not turn a healthy enabled listener into a failure.
+app.on('before-quit', () => { voice = 'off'; });
 app.on('will-quit', () => { globalShortcut.unregisterAll(); listener?.kill(); addons.dispose(); });

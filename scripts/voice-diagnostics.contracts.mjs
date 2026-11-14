@@ -57,6 +57,18 @@ try {
     }
   }
 } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+{
+  const source = fs.readFileSync(new URL('../entry/main.cjs', import.meta.url), 'utf8');
+  const beforeQuit = source.match(/app.on\('before-quit', (.*)\);/)[1];
+  const exit = source.match(/child.on\('exit', (.*)\);/)[1];
+  for (const intentional of [false, true]) {
+    let failures = 0;
+    const child = {}, scope = { voice: 'on', listener: child, child, stderr: '', trace() {}, voiceDiagnostic() {}, voiceFailed: () => failures++ };
+    if (intentional) vm.runInNewContext(`(${beforeQuit})()`, scope);
+    vm.runInNewContext(`(${exit})(0)`, scope);
+    assert.equal(failures, intentional ? 0 : 1, 'only unexpected worker exits disable voice wake');
+  }
+}
 await capture(false);
 await capture(true);
 console.log('PASS voice diagnostics: disabled default, silent/active PCM, suspended context, ended track, numeric/status fields only');
