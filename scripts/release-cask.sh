@@ -37,7 +37,7 @@ if git -C "${TAP}" diff --quiet; then
 fi
 
 git -C "${TAP}" add Casks/native-task-router.rb
-git -C "${TAP}" -c user.name=huajuan404 -c user.email=258429709+huajuan404@users.noreply.github.com \
+git -C "${TAP}" -c user.name=Ethan-nnn -c user.email=365064911+Ethan-nnn@users.noreply.github.com \
   commit -q -m "chore: native-task-router ${VERSION}"
 git -C "${TAP}" push -q origin main
 echo "cask 已更新到 ${VERSION}：$(git -C "${TAP}" rev-parse --short HEAD)；下一步: scripts/verify-install.sh ${VERSION}"
